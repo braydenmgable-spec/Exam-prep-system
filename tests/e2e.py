@@ -88,10 +88,16 @@ def main():
 
         # pad: draw a stroke on problem 2
         pad = page.locator("#p-p2 canvas")
+        pad.scroll_into_view_if_needed(); page.mouse.wheel(0, -200); page.wait_for_timeout(200)
         box = pad.bounding_box()
+        top = page.locator(".topbar").bounding_box()
+        assert box["y"] + 40 > top["y"] + top["height"], "pad hidden under the sticky tab bar"
         page.mouse.move(box["x"] + 40, box["y"] + 40); page.mouse.down()
         for i in range(10): page.mouse.move(box["x"] + 40 + i * 15, box["y"] + 40 + (i % 3) * 8)
         page.mouse.up()
+        # re-render right away (inside the save debounce): strokes must survive
+        page.click("text=Error log"); page.click("text=Problems")
+        page.wait_for_selector("#p-p2 canvas")
 
         # faded: wrong, then right
         inp = page.locator("#p-p2 input[aria-label=t]")
@@ -141,6 +147,8 @@ def main():
         page.reload()
         page.wait_for_selector("#p-p2 .result.ok")
         assert page.locator("#p-p2 .fb").count() == 1
+        strokes = page.evaluate("async () => (await DB.all('work')).find(w => w.pid === 'p2').pad.strokes.length")
+        assert strokes == 1, f"pad strokes lost across re-render/reload: {strokes}"
 
         # error log
         page.click("text=Error log")

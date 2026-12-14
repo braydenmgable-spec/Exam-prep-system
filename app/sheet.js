@@ -115,7 +115,11 @@
       c.addEventListener("pointerup", end);
       c.addEventListener("pointercancel", end);
       // finger scroll still works outside pads; inside, only block touch once a pen exists
-      c.addEventListener("touchstart", e => { if (!penSeen) e.preventDefault(); }, { passive: false });
+      // iPad: block the browser's own handling of Pencil touches (scroll, Scribble handwriting
+      // recognition, double-tap zoom), which can swallow strokes. Fingers stay free once a pen exists.
+      const block = e => { if (!penSeen || [...e.changedTouches].some(t => t.touchType === "stylus")) e.preventDefault(); };
+      c.addEventListener("touchstart", block, { passive: false });
+      c.addEventListener("touchmove", block, { passive: false });
     }
     undo() {
       if (this.rec.strokes.length) { this.undoStack.push(this.rec.strokes.pop()); this.redraw(); this.onChange(); }
@@ -147,12 +151,18 @@
       this.root = root; this.course = course; this.ctx = ctx; // ctx: { toast, busy, filesFor }
       this.view = "probs";
       this.tick = null;
+      // write pending pad strokes before the tab is hidden or closed (iPad kills background tabs)
+      this.onHide = () => { if (document.visibilityState === "hidden") this.flush(); };
+      document.addEventListener("visibilitychange", this.onHide);
     }
 
     async load() {
       const [sets, work] = await Promise.all([DB.byCourse("sets", this.course.id), DB.byCourse("work", this.course.id)]);
       this.sets = sets.sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || (a.created || 0) - (b.created || 0));
-      this.work = Object.fromEntries(work.map(w => [w.key, w]));
+      // Keep in-memory records: they can hold strokes newer than the debounced save in IndexedDB.
+      const mem = this.work || {};
+      this.work = Object.fromEntries(work.map(w => [w.key, mem[w.key] || w]));
+      for (const k in mem) if (!this.work[k] && mem[k].pad?.strokes?.length) this.work[k] = mem[k];
       this.timers = {};
       for (const s of this.sets) { const t = await DB.get("timers", s.id); if (t) this.timers[s.id] = t.start; }
       if (!this.setId || !this.sets.some(s => s.id === this.setId)) this.setId = this.course.lastSet && this.sets.some(s => s.id === this.course.lastSet) ? this.course.lastSet : this.sets[this.sets.length - 1]?.id;
@@ -162,15 +172,19 @@
       const k = keyOf(setId, pid);
       return (this.work[k] ||= { key: k, courseId: this.course.id, setId, pid, attempts: [], help: [], pad: { h: 280, strokes: [] } });
     }
+    flush() {
+      for (const rec of Object.values(this.work || {})) if (rec._t) this.saveNow(rec);
+    }
     save(rec) {
       clearTimeout(rec._t);
-      rec._t = setTimeout(() => { const { _t, ...clean } = rec; DB.put("work", clean); }, 400);
+      rec._t = setTimeout(() => this.saveNow(rec), 400);
     }
-    saveNow(rec) { clearTimeout(rec._t); const { _t, ...clean } = rec; return DB.put("work", clean); }
+    saveNow(rec) { clearTimeout(rec._t); rec._t = null; const { _t, ...clean } = rec; return DB.put("work", clean); }
 
     get set() { return this.sets.find(s => s.id === this.setId); }
 
     async render() {
+      this.flush();
       await this.load();
       clearInterval(this.tick);
       const tab = (id, label) => h("button", { class: "tab", role: "tab", "aria-selected": String(this.view === id), onclick: () => { this.view = id; this.render(); } }, label);
@@ -560,7 +574,7 @@
       };
       upd(); this.tick = setInterval(upd, 1000);
     }
-    destroy() { clearInterval(this.tick); }
+    destroy() { clearInterval(this.tick); this.flush(); document.removeEventListener("visibilitychange", this.onHide); }
   }
 
   window.Sheet = Sheet;
