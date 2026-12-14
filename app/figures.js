@@ -587,6 +587,7 @@
   window.Figures = {
     render, expand, toPng, targetPoint, sanitizeSvg, el, generators: G, parts: Object.keys(TWO).concat(["ground", "node", "terminal", "opamp", "pin", "roller", "fixed", "force", "moment", "dload", "axes", "angle"]),
     register: (name, fn) => (G[name] = fn),
+    pdfDoc, cropImage,
     setFileResolver: fn => (fileResolver = fn),
   };
 })();

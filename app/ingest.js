@@ -64,11 +64,21 @@
     return parts.join("\n");
   }
 
-  // PDF page count without a PDF library: count page objects. Good enough for budgeting.
-  async function pdfPages(blob) {
-    const s = new TextDecoder("latin1").decode(await blob.arrayBuffer());
-    const n = (s.match(/\/Type\s*\/Page[^s]/g) || []).length;
-    return n || Math.max(1, Math.round(blob.size / 60000));
+  // PDF text, page by page (pdf.js). Pages with little text are likely figure or diagram
+  // pages: they're the ones worth sending to Claude as images.
+  async function pdfInfo(f) {
+    const doc = await Figures.pdfDoc(f);
+    const parts = [], figPages = [];
+    for (let i = 1; i <= doc.numPages; i++) {
+      const page = await doc.getPage(i);
+      const tc = await page.getTextContent();
+      let t = "", lastY = null;
+      for (const it of tc.items) { const y = it.transform?.[5]; t += (lastY !== null && Math.abs(y - lastY) > 2 ? "\n" : t && !t.endsWith(" ") ? " " : "") + it.str; lastY = y; }
+      t = t.replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+      if (t.length < 350) figPages.push(i);
+      parts.push(`--- page ${i} ---\n${t}`);
+    }
+    return { pages: doc.numPages, text: parts.join("\n"), figPages };
   }
 
   // Rough token cost of sending a file (Claude reads each PDF page as text + an image).
@@ -78,6 +88,9 @@
     if (f.text) return Math.ceil(f.text.length / 3.6);
     return 0;
   }
+  // Cost in the unit of the current connection: tokens (API) or characters of text
+  // (Claude page access, which takes text plus a few images and has a 256 KB cap).
+  const cost = (f, unit) => (unit === "chars" ? (f.kind === "image" ? 0 : (f.text || "").length) : f.tokens || 0);
 
   async function record(path, blob) {
     const kind = kindOf(path);
@@ -85,7 +98,7 @@
     try {
       if (kind === "pptx" || kind === "docx") f.text = await officeText(blob, kind);
       else if (kind === "text") f.text = await blob.text();
-      else if (kind === "pdf") f.pages = await pdfPages(blob);
+      else if (kind === "pdf") Object.assign(f, await pdfInfo(f));
     } catch (e) {
       f.error = "Couldn't read this file: " + e.message;
     }
@@ -118,14 +131,14 @@
   }
 
   // Default selection: highest-priority roles first until the budget is spent.
-  function autoSelect(files, budget) {
+  function autoSelect(files, budget, unit) {
     let used = 0;
     const order = [...files].filter(f => f.usable)
       .sort((a, b) => PRIORITY.indexOf(a.role) - PRIORITY.indexOf(b.role) || a.path.localeCompare(b.path, undefined, { numeric: true }));
     for (const f of files) f.selected = false;
-    for (const f of order) if (used + f.tokens <= budget) { f.selected = true; used += f.tokens; }
+    for (const f of order) { const c = cost(f, unit); if (used + c <= budget) { f.selected = true; used += c; } }
     return used;
   }
 
-  window.Ingest = { ingest, autoSelect, estimate, ROLE_LABELS, PRIORITY };
+  window.Ingest = { ingest, autoSelect, estimate, cost, ROLE_LABELS, PRIORITY };
 })();

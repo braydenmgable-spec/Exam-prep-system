@@ -14,6 +14,7 @@ ROOT = pathlib.Path(__file__).resolve().parent
 FIX = ROOT / "fixtures"
 URL = "http://localhost:8765/"
 SHOTS = pathlib.Path(sys.argv[sys.argv.index("--shots") + 1]) if "--shots" in sys.argv else None
+CLAUDE = "--claude" in sys.argv   # run as the in-Claude artifact, with a fake window.claude
 
 PLAN = json.loads((FIX / "mock-plan.json").read_text())
 SET = json.loads((FIX / "mock-set.json").read_text())
@@ -38,6 +39,33 @@ def fake_api(route):
                   body=json.dumps({"content": content, "stop_reason": "tool_use" if tool else "end_turn"}))
 
 
+# A stand-in for Claude's page access (window.claude.use("sample") / "downloads"), so the
+# artifact path runs without Claude. It answers by which JSON result the prompt asks for.
+FAKE_CLAUDE = """
+(() => {
+  const PLAN = %s, SET = %s;
+  window.__calls = []; window.__saved = null;
+  const answer = (text) => {
+    const m = /the "(\\w+)" result/.exec(text);
+    const tool = m && m[1];
+    if (tool === "save_course_plan") return PLAN;
+    if (tool === "save_problem_set") return SET;
+    if (tool === "save_figure_fixes") return { fixes: [{ id: "p3", figure: Object.assign({}, SET.problems[2].figure, { alt: "fixed in review" }) }] };
+    if (tool === "save_grade") return { score: 0.5, feedback: "Setup right, slip on line 2: you multiplied by 3 instead of dividing.", errType: "algebra", cleared: false };
+    return null;
+  };
+  const sample = async (text, opts) => { window.__calls.push({ tool: "text", images: (opts.images || []).length, bytes: text.length }); return { text: "What does Q equal at t = 0? Start there.", truncated: false }; };
+  sample.json = async (text, opts) => {
+    const v = answer(text); window.__calls.push({ tool: (/the "(\\w+)" result/.exec(text) || [])[1], images: (opts.images || []).length, bytes: text.length });
+    if (!v) throw { code: "invalid_json", message: "x" }; return JSON.parse(JSON.stringify(v));
+  };
+  sample.limits = async () => ({ maxPromptBytes: 262144, images: { maxCount: 3, maxInputBytes: 2e7, mediaTypes: ["image/png", "image/jpeg"] } });
+  const downloads = { save: async ({ filename, data }) => { window.__saved = { filename, data }; } };
+  window.claude = { use: async (n) => (n === "sample" ? sample : n === "downloads" ? downloads : null) };
+})();
+""" % (json.dumps(PLAN), json.dumps(SET))
+
+
 def shot(page, name):
     if SHOTS:
         SHOTS.mkdir(parents=True, exist_ok=True)
@@ -53,15 +81,18 @@ def main():
         page.on("console", lambda m: m.type == "error" and "ERR_TUNNEL" not in m.text and "fonts.g" not in m.text and errors.append(m.text))
         page.on("dialog", lambda d: d.accept())
         page.route("https://api.anthropic.com/**", fake_api)
+        if CLAUDE: page.add_init_script(FAKE_CLAUDE)
 
         page.goto(URL)
         page.wait_for_selector("text=From course files to exam-ready.")
         shot(page, "01-library-empty")
 
-        # settings: API key
-        page.click("text=Settings")
-        page.fill("input[type=password]", "sk-ant-test")
-        page.click("dialog >> text=Save")
+        if CLAUDE:
+            assert page.locator("text=API key").count() == 0, "no API key UI inside Claude"
+        else:
+            page.click("text=API key")
+            page.fill("input[type=password]", "sk-ant-test")
+            page.click("dialog >> text=Save")
 
         # new course + zip
         page.click("text=+ New course")
@@ -78,6 +109,10 @@ def main():
 
         page.click("text=Create and read with Claude")
         page.wait_for_selector("h2:text-is('Topic map')")
+        if CLAUDE:
+            calls[:] = [c["tool"] for c in page.evaluate("window.__calls")]
+            first = page.evaluate("window.__calls[0]")
+            assert first["images"] >= 1 and first["bytes"] > 500, f"course read should send page text + images: {first}"
         assert "save_course_plan" in calls, calls
         page.wait_for_selector("text=Posted solutions that look wrong")
         shot(page, "03-plan")
@@ -88,6 +123,7 @@ def main():
         page.wait_for_selector("#p-p6")
         assert page.locator("article.card").count() == 6
         assert page.locator(".fig svg").count() == 4, "every problem with a figure should render one"
+        if CLAUDE: calls[:] = [c["tool"] for c in page.evaluate("window.__calls")]
         assert "save_figure_fixes" in calls, "figure review pass didn't run"
         assert page.locator("#p-p3 svg[aria-label='fixed in review']").count() == 1, "review fix not applied"
         shot(page, "04-practice")
@@ -146,6 +182,7 @@ def main():
         # grade with Claude
         page.click("#p-p2 >> text=Grade my work with Claude")
         page.wait_for_selector("#p-p2 .fb")
+        if CLAUDE: calls[:] = [c["tool"] for c in page.evaluate("window.__calls")]
         assert "save_grade" in calls
         shot(page, "05-worked-problems")
 
@@ -168,15 +205,23 @@ def main():
         assert page.locator("img.refimg").count() == 1
 
         # backup round trip
-        with page.expect_download() as dl:
+        if CLAUDE:
             page.click("text=Export backup")
-        backup = json.loads(pathlib.Path(dl.value.path()).read_text())
+            page.wait_for_function("window.__saved")
+            saved = page.evaluate("window.__saved")
+            backup_path = pathlib.Path("/tmp/e2e-backup.json"); backup_path.write_text(saved["data"])
+        else:
+            with page.expect_download() as dl:
+                page.click("text=Export backup")
+            backup_path = pathlib.Path(dl.value.path())
+        backup = json.loads(backup_path.read_text())
         assert backup["app"] == "exam-prep-system" and len(backup["files"]) == 6 and len(backup["work"]) >= 5
         page.click("text=Delete course")
+        page.click("dialog >> button:text('Delete course')")
         page.wait_for_selector("text=Start with a zip")
         with page.expect_file_chooser() as fc:
             page.click("text=Import backup")
-        fc.value.set_files(str(pathlib.Path(dl.value.path())))
+        fc.value.set_files(str(backup_path))
         page.wait_for_selector("h2:text-is('Topic map')")
         page.click("a.tab:text('Practice')")
         page.wait_for_selector("#p-p2 .result.ok")

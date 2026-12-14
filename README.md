@@ -4,7 +4,8 @@
 
 A browser app that turns course materials (slides, lecture notes, homework, solutions, past exams, formula sheets) into an evidence-based study system. Claude reads everything, weights each topic by what the exam will likely test, and writes problems you solve by hand on a handwriting pad. Then it grades the *work*, not just the final number.
 
-**[Try it →](https://braydenmgable-spec.github.io/Exam-prep-system/)** · bring your own Anthropic API key
+**[Use it free in Claude →](https://claude.ai/artifact/Tm9g4A5XquqyRsheiMbgnJ)** · runs on your own Claude account (free or paid), no API key
+&nbsp;·&nbsp; [Standalone site](https://braydenmgable-spec.github.io/Exam-prep-system/) · bring your own Anthropic API key
 
 ![Topic map and day-by-day plan](docs/screenshots/plan.png)
 
@@ -29,12 +30,22 @@ Most studying is rereading slides and feeling prepared. The research on learning
 
 ![Figures drawn by the engine: circuit, beam, phase diagram, TTT](docs/screenshots/figures.png)
 
+## Two ways to run it
+
+| | **Inside Claude** (recommended) | **Standalone site** |
+|---|---|---|
+| Who pays for the AI | Your own Claude plan's usage, free or paid | Your Anthropic API credits |
+| Setup | Sign in to Claude, allow the page once | Paste an API key |
+| How course files reach Claude | Extracted text plus page images (formula sheets, figure pages) | Whole PDFs |
+
+It's the same code either way. `app/claude.js` checks where it's running and talks to Claude through the page's built-in access (`window.claude.use("sample")`) or the Messages API.
+
 ## Privacy and cost
 
 - **Your files stay in your browser** (IndexedDB). The only place they're sent is the Anthropic API, using your own key, when you ask Claude to read or write something. There is no server.
 - **Multiple courses.** Each keeps its own files, plan, sets and progress, and it's all there when you come back.
 - **Moving devices:** *Export backup* saves a course as one file, and *Import backup* restores it anywhere.
-- **Cost:** you pay Anthropic directly. Reading a full course is roughly a few dollars on Sonnet, much less on Haiku. You can set a token budget per request, and the materials list shows what each file costs before anything is sent.
+- **Cost:** inside Claude, it uses your plan's normal limits. Reading a whole course is the heavy step. With an API key, you pay Anthropic directly: roughly a few dollars per course on Sonnet, much less on Haiku. Either way, the materials list shows what each file costs before anything is sent.
 
 ## How it's built
 
@@ -44,7 +55,7 @@ No framework, no build step, no backend. Plain HTML, CSS and JavaScript, deploya
 |---|---|
 | `app/main.js` | Course library, new-course flow, plan view, routing, settings, backups |
 | `app/ingest.js` | Unzips in the browser, classifies files, extracts text from .pptx/.docx, estimates token cost |
-| `app/claude.js` | Anthropic API calls; the method as a system prompt; every structured result comes back through a forced tool call with a JSON schema |
+| `app/claude.js` | Talks to Claude through the page's built-in access or the Messages API; the method as instructions; every structured result is schema-checked JSON |
 | `app/sheet.js` | The practice sheet: pads, answer checking, six problem types, timer, error log |
 | `app/figures.js` | The diagram engine: course-figure crops (pdf.js), plots, drawings with a parts library, sanitized SVG, PNG export for the review pass |
 | `app/db.js` | IndexedDB storage and one-file backups |
@@ -68,7 +79,8 @@ It needs a local server, not a double-clicked file, because browsers restrict In
 ```bash
 pip install playwright && python3 -m playwright install chromium
 python3 -m http.server 8765 &
-python3 tests/e2e.py
+python3 tests/e2e.py            # standalone mode, API mocked
+python3 tests/e2e.py --claude   # in-Claude mode, page access mocked
 ```
 
 The test walks the real flow (zip upload, plan, set generation, every problem type, grading, error log, backup round trip) with the Anthropic API mocked, so no key is needed.

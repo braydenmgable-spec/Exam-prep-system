@@ -494,13 +494,11 @@
 
     exportSet() {
       const { id, courseId, ...set } = this.set;
-      const blob = new Blob([JSON.stringify(set, null, 2)], { type: "application/json" });
-      const a = h("a", { href: URL.createObjectURL(blob), download: `${set.title.replace(/[^\w\s.-]+/g, "").trim() || "problem-set"}.json` });
-      a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      this.ctx.saveFile(`${set.title.replace(/[^\w\s.-]+/g, "").trim() || "problem-set"}.json`, JSON.stringify(set, null, 2));
     }
 
     async deleteSet() {
-      if (!confirm(`Delete "${this.set.title}" and the work on it?`)) return;
+      if (!(await this.ctx.ask(`Delete "${this.set.title}" and the work on it?`, "Delete set", true))) return;
       const set = this.set;
       await DB.del("sets", set.id); await DB.del("timers", set.id);
       for (const p of set.problems) await DB.del("work", keyOf(set.id, p.id));
@@ -563,14 +561,24 @@
         const url = URL.createObjectURL(f.blob);
         sec.append(h("div", { class: "card" }, h("h2", {}, f.path.split("/").pop()),
           f.kind === "image" ? h("img", { src: url, alt: "Formula sheet", class: "refimg" })
-            : f.kind === "pdf" ? h("object", { data: url, type: "application/pdf", class: "refpdf" }, h("a", { href: url, target: "_blank" }, "Open the formula sheet"))
-            : h("a", { href: url, download: f.path.split("/").pop() }, "Download")));
+            : f.kind === "pdf" ? this.pdfPages(f) : h("p", { class: "hint" }, "This file type can't be shown here.")));
       }
       if (plan.reference?.length) sec.append(h("div", { class: "card" }, h("h2", {}, "Formula sheet (transcribed)"),
         ...plan.reference.map(g => h("div", { class: "refgrp" }, h("h3", {}, g.title), ...g.lines.map(l => h("p", { class: "mono" }, l))))));
       if (plan.notOnSheet?.length) sec.append(h("div", { class: "card" }, h("h2", {}, "Not on the sheet: memorize these"), h("ul", {}, ...plan.notOnSheet.map(x => h("li", {}, x)))));
       if (!sec.children.length) sec.append(h("p", { class: "empty" }, "No formula sheet yet. Tag a file as \"Formula / equation sheet\" in Materials, or read the course with Claude."));
       return sec;
+    }
+
+    // PDF pages drawn as images (embedded PDF viewers don't work inside Claude's viewer)
+    pdfPages(f) {
+      const box = h("div", { class: "stack" }, h("p", { class: "hint" }, "Loading…"));
+      (async () => {
+        const n = Math.min(f.pages || 1, 6), imgs = [];
+        for (let p = 1; p <= n; p++) { try { const im = await Figures.cropImage({ file: f.path, page: p, crop: [0, 0, 1, 1] }); imgs.push(h("img", { src: im.url, alt: `Formula sheet page ${p}`, class: "refimg" })); } catch (e) {} }
+        box.replaceChildren(...(imgs.length ? imgs : [h("p", { class: "err" }, "Couldn't draw this PDF.")]));
+      })();
+      return box;
     }
 
     // ----- timer -----

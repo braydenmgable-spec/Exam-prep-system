@@ -196,3 +196,4 @@ canvas { display: block; width: 100%; touch-action: none; cursor: crosshair; }
   .topic .wbar { grid-column: 2 / 4; }
 }
 details.card:not([open]) { gap: 0; }
+.dangerbg { background: var(--bad); }

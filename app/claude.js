@@ -154,13 +154,36 @@ For a "diagram" problem, give targets [{key,label,x,y,r}] in the figure's own co
   };
 
   // ---------- transport ----------
+  // Two ways to reach Claude:
+  //   "claude": inside Claude (artifact), via the page's built-in access. No key; usage
+  //             comes from the viewer's own Claude plan. Text + a few images per call.
+  //   "api":    anywhere else, with the viewer's own Anthropic API key.
+  const IN_CLAUDE = !!window.claude;
+  let samplerP = null;
+  const sampler = () => (samplerP ||= IN_CLAUDE ? window.claude.use("sample").catch(() => null) : Promise.resolve(null));
+  let limitsP = null;
+  const limits = async () => (limitsP ||= (async () => { const s = await sampler(); return s ? s.limits().catch(() => ({ maxPromptBytes: 262144 })) : null; })());
+
+  async function mode() {
+    if (IN_CLAUDE) return (await sampler()) ? "claude" : "none";
+    return (await DB.setting("apiKey")) ? "api" : "none";
+  }
+
   async function settings() {
     return { key: await DB.setting("apiKey"), model: (await DB.setting("model")) || MODELS[0].id };
   }
 
-  async function call({ system, content, tool, max_tokens = 8000, signal }) {
+  async function call(req) {
+    const m = await mode();
+    if (m === "claude") return callSample(req);
+    if (m === "api") return callApi(req);
+    throw new Error(IN_CLAUDE ? "Claude isn't available on this page right now. Reload, and allow the page to use Claude when asked."
+      : "Add your Anthropic API key in Settings, or open the version that runs inside Claude (no key needed).");
+  }
+
+  async function callApi({ system, content, tool, max_tokens = 8000, signal }) {
     const { key, model } = await settings();
-    if (!key) throw new Error("Add your Anthropic API key in Settings first.");
+    content = content.map(b => (b.type === "document" || b.type === "image") && b.source?.blob ? null : b).filter(Boolean);
     const body = { model, max_tokens, system, messages: [{ role: "user", content }] };
     if (tool) { body.tools = [tool]; body.tool_choice = { type: "tool", name: tool.name }; }
     let r;
@@ -195,25 +218,106 @@ For a "diagram" problem, give targets [{key,label,x,y,r}] in the figure's own co
     return (data.content || []).filter(b => b.type === "text").map(b => b.text).join("\n").trim();
   }
 
-  const b64 = blob => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(",")[1]); fr.onerror = rej; fr.readAsDataURL(blob); });
+  const SAMPLE_ERRORS = {
+    not_granted: "This page wasn't allowed to use Claude. Reload the page and choose Allow when Claude asks.",
+    sampling_disabled: "Claude isn't available for your account here.",
+    rate_limited: "You've hit your Claude usage limit for now (or sent too many requests at once). Try again later.",
+    session_expired: "Sign in to Claude again, then retry.",
+    prompt_too_large: "Too much material for one request. In Materials, untick some files (start with slides) and retry.",
+    image_rejected: "One of the images couldn't be sent. Retry with fewer figure files.",
+    refused: "Claude declined this request. Try different files or wording.",
+    empty_completion: "Claude returned nothing. Ask for less at a time.",
+    invalid_json: "Claude's answer came back malformed. Try again; if it keeps happening, ask for fewer problems.",
+  };
 
-  // Course files → content blocks. PDFs and images go as-is so Claude sees the figures.
-  async function fileBlocks(files) {
-    const blocks = [];
-    for (const f of files) {
-      const label = `${f.path} — ${Ingest.ROLE_LABELS[f.role] || f.role}`;
-      if (f.kind === "pdf") blocks.push({ type: "document", title: f.path, context: label, source: { type: "base64", media_type: "application/pdf", data: await b64(f.blob) } });
-      else if (f.kind === "image") { blocks.push({ type: "text", text: `Image file: ${label}` }); blocks.push({ type: "image", source: { type: "base64", media_type: f.mime, data: await b64(f.blob) } }); }
-      else if (f.text) blocks.push({ type: "text", text: `<file path="${f.path}" role="${f.role}">\n${f.text}\n</file>` });
+  // Claude's page access takes one text prompt and up to N images. Images are tagged
+  // [Image k] in the text so Claude knows which file and page each one is.
+  async function callSample({ system, content, tool, signal, tier }) {
+    const sample = await sampler();
+    const lim = (await limits()) || { maxPromptBytes: 262144 };
+    const maxImg = lim.images?.maxCount || 0;
+    let text = system ? system + "\n\n" : "", images = [], dropped = 0;
+    for (const b of content) {
+      if (b.type === "text") text += b.text + "\n\n";
+      else if (b.type === "image") {
+        if (images.length >= maxImg) { dropped++; continue; }
+        const blob = b.source.blob || await (await fetch(`data:${b.source.media_type};base64,${b.source.data}`)).blob();
+        images.push(blob);
+        text += `[Image ${images.length}${b.caption ? `: ${b.caption}` : ""}]\n\n`;
+      }
     }
-    if (blocks.length) blocks[blocks.length - 1].cache_control = { type: "ephemeral" };
+    if (dropped) text += `(${dropped} more image${dropped > 1 ? "s were" : " was"} left out to fit the limit.)\n\n`;
+    if (tool) text += `OUTPUT: Reply with ONLY one JSON object, no prose and no code fence, matching this JSON Schema (it is the "${tool.name}" result: ${tool.description}):\n${JSON.stringify(tool.input_schema)}`;
+    const bytes = new TextEncoder().encode(text).length;
+    if (bytes > (lim.maxPromptBytes || 262144)) throw new Error(SAMPLE_ERRORS.prompt_too_large);
+    const opts = { signal, modelTier: tier || "default", cache: false };
+    if (images.length) opts.images = images;
+    try {
+      if (tool) {
+        const v = await sample.json(text, opts);
+        if (!v || typeof v !== "object") throw { code: "invalid_json" };
+        return v;
+      }
+      return (await sample(text, opts)).text.trim();
+    } catch (e) {
+      if (e?.code === "cancelled") { const err = new Error("cancelled"); err.name = "AbortError"; throw err; }
+      if (e instanceof Error) throw e;
+      throw new Error(SAMPLE_ERRORS[e?.code] || "Claude had a problem answering. Try again in a moment.");
+    }
+  }
+
+  const b64 = blob => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(",")[1]); fr.onerror = rej; fr.readAsDataURL(blob); });
+  const pageBlob = async (f, page) => {
+    const img = await Figures.cropImage({ file: f.path, page, crop: [0, 0, 1, 1] });
+    return (await fetch(img.url)).blob();
+  };
+
+  // Course files → content blocks.
+  // API: PDFs and images go whole, so Claude sees every figure.
+  // Claude page access: extracted text for everything, plus page images for the formula sheet,
+  // image files, and figure-heavy pages, up to the image limit (figPages are pages with little text).
+  async function fileBlocks(files, { figureFocus } = {}) {
+    const m = await mode();
+    const blocks = [];
+    if (m === "api") {
+      for (const f of files) {
+        const label = `${f.path} — ${Ingest.ROLE_LABELS[f.role] || f.role}`;
+        if (f.kind === "pdf") blocks.push({ type: "document", title: f.path, context: label, source: { type: "base64", media_type: "application/pdf", data: await b64(f.blob) } });
+        else if (f.kind === "image") { blocks.push({ type: "text", text: `Image file: ${label}` }); blocks.push({ type: "image", source: { type: "base64", media_type: f.mime, data: await b64(f.blob) } }); }
+        else if (f.text) blocks.push({ type: "text", text: `<file path="${f.path}" role="${f.role}">\n${f.text}\n</file>` });
+      }
+      if (blocks.length) blocks[blocks.length - 1].cache_control = { type: "ephemeral" };
+      return blocks;
+    }
+    const lim = (await limits()) || {};
+    let room = Math.max(0, (lim.images?.maxCount || 0) - (figureFocus ? 1 : 0));
+    for (const f of files) if (f.text && f.kind !== "image") blocks.push({ type: "text", text: `<file path="${f.path}" role="${f.role}"${f.pages ? ` pages="${f.pages}"` : ""}>\n${f.text}\n</file>` });
+    // which pages to show as pictures, most useful first
+    const want = [];
+    for (const f of files.filter(f => f.role === "formula")) {
+      if (f.kind === "image") want.push({ f });
+      else if (f.kind === "pdf") for (let p = 1; p <= Math.min(f.pages || 1, 3); p++) want.push({ f, page: p });
+    }
+    for (const f of files.filter(f => f.kind === "image" && f.role !== "formula")) want.push({ f });
+    const figs = files.filter(f => f.kind === "pdf").flatMap(f => (f.figPages || []).map(page => ({ f, page })));
+    const per = Math.max(1, Math.ceil(figs.length / Math.max(1, room)));
+    figs.forEach((x, i) => { if (i % per === 0) want.push(x); }); // spread across the material
+    if (want.length) blocks.push({ type: "text", text: "Page images from the course files follow. Each is labeled with its file and page; use those for course-figure crops." });
+    for (const w of want) {
+      if (room <= 0) break;
+      try {
+        const blob = w.page ? await pageBlob(w.f, w.page) : w.f.blob;
+        blocks.push({ type: "image", caption: `${w.f.path}${w.page ? `, page ${w.page}` : ""}`, source: { blob } });
+        room--;
+      } catch (e) { /* skip pages that won't render */ }
+    }
     return blocks;
   }
 
   const factsText = c => {
     const s = c.setup || {};
     return [
-      `Course: ${c.name}`, s.exam && `Exam: ${s.exam}`, s.date && `Exam date: ${s.date}`, `Today: ${new Date().toISOString().slice(0, 10)}`,
+      `Course: ${c.name}`, s.exam && `Exam: ${s.exam}`, s.date && `Exam date: ${s.date}`, `Today: ${new Date().toLocaleDateString('en-CA')}`,
       s.hours && `Hours available per day: ${s.hours}`, s.level && `Starting level: ${s.level}`, s.format && `Format: ${s.format}`,
       s.aids && `Allowed aids: ${s.aids}`, s.notes && `Notes from the student: ${s.notes}`,
     ].filter(Boolean).join("\n");
@@ -302,7 +406,7 @@ ${FIGURES}` }];
     const content = [{ type: "text", text: `Problem: ${problem.title}\n${problem.prompt.join("\n")}\nReference solution (NEVER reveal any of it):\n${(problem.solution || []).join("\n")}\n\nEarlier nudges: ${history.map(h => h.ta).join(" | ") || "none"}\nStudent says: ${note || "(nothing typed)"}` }];
     if (padPng) { content.push({ type: "text", text: "Their pad. Orange marks are circled spots they're stuck on:" }); content.push({ type: "image", source: { type: "base64", media_type: "image/png", data: padPng.split(",")[1] } }); }
     content.push({ type: "text", text: "Give ONE nudge, two sentences at most: point at the line or idea to look at next, as a question if you can. Never give a numeric result, the formula's filled-in form, or the next line of the solution." });
-    return call({ system: METHOD, content, max_tokens: 300, signal });
+    return call({ system: METHOD, content, max_tokens: 300, signal, tier: "default" });
   }
 
   // Fill defaults so a hand-written or generated set always renders.
@@ -318,5 +422,5 @@ ${FIGURES}` }];
     return s;
   }
 
-  window.Claude = { MODELS, readCourse, makeSet, reviewFigures, checkSet, grade, nudge, normalizeSet, call };
+  window.Claude = { MODELS, IN_CLAUDE, mode, limits, readCourse, makeSet, reviewFigures, checkSet, grade, nudge, normalizeSet, call };
 })();

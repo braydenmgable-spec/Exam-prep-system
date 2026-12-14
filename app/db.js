@@ -15,7 +15,8 @@
   function open() {
     if (dbp) return dbp;
     dbp = new Promise((res, rej) => {
-      const r = indexedDB.open(NAME, VERSION);
+      let r;
+      try { r = indexedDB.open(NAME, VERSION); } catch (e) { return rej(e); }
       r.onupgradeneeded = () => {
         const d = r.result;
         d.createObjectStore("courses", { keyPath: "id" });
@@ -31,6 +32,21 @@
     return dbp;
   }
 
+  // If IndexedDB is blocked (some private modes, some embedded views), fall back to memory
+  // so the app still works for this visit; main.js warns that nothing will be kept.
+  const KEYS = { courses: "id", files: "id", sets: "id", work: "key", timers: "setId", kv: "k" };
+  const mem = Object.fromEntries(Object.keys(KEYS).map(k => [k, new Map()]));
+  let volatile = false;
+  const memDB = {
+    get: async (st, key) => mem[st].get(key),
+    all: async st => [...mem[st].values()],
+    byCourse: async (st, id) => [...mem[st].values()].filter(v => v.courseId === id),
+    put: async (st, v) => { mem[st].set(v[KEYS[st]], v); },
+    putMany: async (st, vs) => vs.forEach(v => mem[st].set(v[KEYS[st]], v)),
+    del: async (st, key) => { mem[st].delete(key); },
+  };
+  const ready = (async () => { try { await open(); } catch (e) { volatile = true; } })();
+
   const wrap = req => new Promise((res, rej) => { req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error); });
 
   async function tx(store, mode, fn) {
@@ -41,13 +57,19 @@
     return out instanceof IDBRequest ? out.result : out;
   }
 
-  const DB = {
+  const idb = {
     get: (store, key) => open().then(d => wrap(d.transaction(store).objectStore(store).get(key))),
     all: (store) => open().then(d => wrap(d.transaction(store).objectStore(store).getAll())),
     byCourse: (store, courseId) => open().then(d => wrap(d.transaction(store).objectStore(store).index("course").getAll(courseId))),
     put: (store, val) => tx(store, "readwrite", s => s.put(val)),
     putMany: (store, vals) => tx(store, "readwrite", s => vals.forEach(v => s.put(v))),
     del: (store, key) => tx(store, "readwrite", s => s.delete(key)),
+  };
+  const via = name => async (...a) => { await ready; return (volatile ? memDB : idb)[name](...a); };
+
+  const DB = {
+    get: via("get"), all: via("all"), byCourse: via("byCourse"), put: via("put"), putMany: via("putMany"), del: via("del"),
+    isVolatile: async () => { await ready; return volatile; },
 
     async setting(k, v) {
       if (v === undefined) { const r = await DB.get("kv", k); return r ? r.v : undefined; }
@@ -57,6 +79,8 @@
     uid: (p = "") => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
 
     async deleteCourse(id) {
+      await ready;
+      if (volatile) { mem.courses.delete(id); for (const st of ["files", "sets", "work"]) for (const [k, v] of mem[st]) if (v.courseId === id) mem[st].delete(k); return; }
       // read first: awaiting anything inside the transaction below would let it auto-commit
       const sets = await DB.byCourse("sets", id).catch(() => []);
       const d = await open();
