@@ -4,7 +4,7 @@
 
 A browser app that turns course materials (slides, lecture notes, homework, solutions, past exams, formula sheets) into an evidence-based study system. Claude reads everything, weights each topic by what the exam will likely test, and writes problems you solve by hand on a handwriting pad. Then it grades the *work*, not just the final number.
 
-**[Try it →](https://braydenmgable-spec.github.io/exam-prep-system/)** · bring your own Anthropic API key
+**[Try it →](https://braydenmgable-spec.github.io/Exam-prep-system/)** · bring your own Anthropic API key
 
 ![Topic map and day-by-day plan](docs/screenshots/plan.png)
 
@@ -53,7 +53,7 @@ Problem sets are plain JSON ([format](docs/SET_FORMAT.md)), so you can write one
 ## Run it locally
 
 ```bash
-git clone https://github.com/braydenmgable-spec/exam-prep-system.git
+git clone https://github.com/braydenmgable-spec/Exam-prep-system.git
 cd exam-prep-system
 python3 -m http.server 8000     # then open http://localhost:8000
 ```
