@@ -27,7 +27,11 @@ def fake_api(route):
     assert route.request.headers.get("x-api-key") == "sk-ant-test"
     out = {"save_course_plan": PLAN, "save_problem_set": SET,
            "save_grade": {"score": 0.5, "feedback": "Setup right, slip on line 2: you multiplied by 3 instead of dividing.", "errType": "algebra", "cleared": False},
-           "save_corrections": {"corrections": []}}.get(tool)
+           "save_corrections": {"corrections": []},
+           "save_figure_fixes": {"fixes": [{"id": "p3", "problem": "test fix", "figure": dict(SET["problems"][2]["figure"], alt="fixed in review")}]}}.get(tool)
+    if tool == "save_figure_fixes":
+        imgs = sum(1 for b in body["messages"][0]["content"] if b.get("type") == "image")
+        assert imgs == 4, f"review should get one PNG per figure, got {imgs}"
     content = [{"type": "tool_use", "id": "t", "name": tool, "input": out}] if tool else [{"type": "text", "text": "What does Q equal at t = 0? Start there."}]
     route.fulfill(status=200, content_type="application/json",
                   headers={"access-control-allow-origin": "*"},
@@ -84,6 +88,8 @@ def main():
         page.wait_for_selector("#p-p6")
         assert page.locator("article.card").count() == 6
         assert page.locator(".fig svg").count() == 4, "every problem with a figure should render one"
+        assert "save_figure_fixes" in calls, "figure review pass didn't run"
+        assert page.locator("#p-p3 svg[aria-label='fixed in review']").count() == 1, "review fix not applied"
         shot(page, "04-practice")
 
         # pad: draw a stroke on problem 2

@@ -17,7 +17,7 @@ Most studying is rereading slides and feeling prepared. The research on learning
 - **Reads your whole course.** Drop a zip; junk files are skipped, and each file is sorted as slides, homework, solutions, past exam, study guide or formula sheet. PDFs go to Claude whole, so it sees the figures and handwritten solutions, not just the text.
 - **Builds a plan.** Topic map with estimated exam weights (and what each weight rests on), a day-by-day schedule to the exam date, the traps in your material, what's *not* on the formula sheet, and posted solutions that look wrong.
 - **Writes practice in the right order.** New topics go worked → faded → solo. Mixed sets interleave topics. Timed practice exams match the real format.
-- **Diagrams by default.** A small figure engine renders plots and drawings from compact JSON, so nearly every problem has one, and "read it off the graph" problems really make you read it off the graph.
+- **Diagrams as detailed as your class's.** Problems can reuse your professor's own figures, cropped from the slides with the value you need to find covered up. Or Claude draws new ones with a figure engine that has a parts library (resistors, sources, op amps, supports, loads, springs…), data plots with labeled regions (phase diagrams, TTT curves, log axes), and sanitized SVG for anything else. Every figure is rendered and proofread by Claude before you see the set.
 - **Handwriting pad.** Stylus pressure, palm rejection once a pen is detected, eraser, undo, more space.
 - **Help that doesn't give it away.** Circle where you're stuck with the orange pen; "Stuck?" gets one nudge, never the answer, and the solve is logged as assisted.
 - **Grades the work.** "Grade my work" sends your pad to Claude, which marks the setup, names the slip, gives partial credit and tags the error type.
@@ -26,6 +26,8 @@ Most studying is rereading slides and feeling prepared. The research on learning
 | | |
 |---|---|
 | ![Practice sheet](docs/screenshots/practice.png) | ![Error log](docs/screenshots/error-log.png) |
+
+![Figures drawn by the engine: circuit, beam, phase diagram, TTT](docs/screenshots/figures.png)
 
 ## Privacy and cost
 
@@ -44,9 +46,10 @@ No framework, no build step, no backend. Plain HTML, CSS and JavaScript, deploya
 | `app/ingest.js` | Unzips in the browser, classifies files, extracts text from .pptx/.docx, estimates token cost |
 | `app/claude.js` | Anthropic API calls; the method as a system prompt; every structured result comes back through a forced tool call with a JSON schema |
 | `app/sheet.js` | The practice sheet: pads, answer checking, six problem types, timer, error log |
-| `app/figures.js` | The diagram engine: plots and drawings from JSON; `fn` strings limited to math so shared sets can't run code |
+| `app/figures.js` | The diagram engine: course-figure crops (pdf.js), plots, drawings with a parts library, sanitized SVG, PNG export for the review pass |
 | `app/db.js` | IndexedDB storage and one-file backups |
 | `tests/e2e.py` | Playwright test of the full flow with the API mocked |
+| `tests/gallery.py` | Renders every figure kind to PNG for visual checks; asserts the SVG sanitizer |
 
 Problem sets are plain JSON ([format](docs/SET_FORMAT.md)), so you can write one by hand or share one.
 
@@ -79,4 +82,4 @@ The test walks the real flow (zip upload, plan, set generation, every problem ty
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Bundles [JSZip](https://stuk.github.io/jszip/) (MIT).
+MIT. See [LICENSE](LICENSE). Bundles [JSZip](https://stuk.github.io/jszip/) (MIT) and [pdf.js](https://mozilla.github.io/pdf.js/) (Apache 2.0).

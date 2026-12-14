@@ -26,17 +26,34 @@ Ground rules:
 - Calculation solutions show three habits: line 1 converts units to one consistent system; before using a formula, check it applies; last line is a sanity check of magnitude. Non-math subjects: define the terms, answer the question actually asked, one-line check that the answer has a "because".
 - Diagram rule: every problem gets a figure unless it truly can't use one. When the exam would make the student read a value off a figure, show the figure and do NOT state that value in the text.`;
 
-  const FIGURES = `FIGURES. A problem's "figure" is one of:
-1) {"gen":"plot", ...}: an x-y chart. Fields: x:[min,max], y:[min,max], xlog?, ylog?, xlabel, ylabel, xticks?:[...], yticks?:[...],
-   series:[{pts:[[x,y],...]} or {fn:"expression in x", from?, to?}, plus c?, dash?, label?], points:[{x,y,label?}], hlines:[{y,label?}], vlines:[{x,label?}], regions:[{x:[a,b],label?}], labels:[{x,y,v}].
-   fn may only use x, numbers, + - * / % ( ) and Math names (sin, cos, exp, log, log10, sqrt, pow, PI, E...). Use pts for data read from course figures.
-2) {"w":W,"h":H,"alt":"...","items":[...]}: a drawing on a W×H canvas (y grows downward; keep W ≤ 640). Items:
-   {"t":"line",x1,y1,x2,y2,c?,w?,dash?}  {"t":"arrow",x1,y1,x2,y2,c?,both?}  {"t":"poly",pts:[[x,y],...],closed?,fill?,c?,dash?}
-   {"t":"rect",x,y,w,h,fill?,c?}  {"t":"circle",x,y,r,fill?,c?}  {"t":"text",x,y,v,s?,a?("start"|"middle"|"end"),b?,c?}
-   {"t":"dim",x1,y1,x2,y2,v,side?("below"|"left")}  {"t":"curvedArrow",x,y,ry,rx?,dir?(1|-1),c?}
-   Colors c/fill: fg, muted, accent, red, green, warm, fill, paper, grid. Unknowns are red and labeled "= ?".
-Keep labels inside the canvas and apart from each other (≥14 px vertical gap). Use plain Unicode for math (σ, τ, ², ⁻¹, √, −). No combining characters.
-For a "diagram" problem, give targets [{key,label,x,y,r}] in the figure's own coordinates (for plots, compute pixel coordinates: plot area spans x 64→W−24, y 30→H−48, default W=560, H=320).`;
+  const FIGURES = `FIGURES. Match the detail of the course's own figures: if the slides show a phase diagram with every field labeled, a full circuit schematic, or a free-body diagram with supports and dimensions, the problem's figure must be just as complete. A problem's "figure" is ONE of:
+
+A) COURSE FIGURE (preferred whenever the exam uses the course's figure types): reuse a figure from the provided files and overlay on it.
+   {"src":{"file":"<exact path of a provided file>","page":<1-based PDF page>,"crop":[x0,y0,x1,y1]},"items":[overlays],"alt":"..."}
+   crop is fractions of the page (0–1, from the top-left); pad it a little so no axis label or legend is cut off.
+   Overlay items use PERCENT of the crop (x,y from 0 to 100, w/h too). Useful overlays:
+     {"t":"cover","x","y","w","h","v":"?"}: white box that hides a printed value the student must read or compute (border:true to outline it)
+     {"t":"circle","x","y","r":1.2,"c":"red","dot":true}, {"t":"text","x","y","v","c":"red","b":true,"bg":true}, {"t":"line"...}, {"t":"arrow"...}, {"t":"highlight","x","y","w","h"}
+   Never reuse a figure that shows the answer unless the answer is covered.
+
+B) PLOT: {"gen":"plot", x:[min,max], y:[min,max], xlog?, ylog?, xlabel, ylabel, xticks?, yticks?, xticklabels?:{value:"text"}, w?, h?, frame?,
+   series:[{pts:[[x,y]...]} | {fn:"expr in x", from?, to?}, + c?, dash?, label?, at?:[x,y], smooth?, markers?],
+   shapes:[{pts:[[x,y]...], fill?, label?, at?:[x,y], closed?, smooth?, dash?, c?}]  ← labeled filled areas: phase fields, regions of a TTT/CCT diagram, stability zones
+   points:[{x,y,label?,c?}], hlines/vlines:[{y|x,label?,dash?}], regions:[{x:[a,b],label?}], arrows:[{from:[x,y],to:[x,y],label?}], labels:[{x,y,v}]}
+   All in DATA coordinates. fn may use only x, numbers, + - * / % ( ) and Math names (sin, exp, log10, sqrt, pow, PI…). Use pts read from course figures for real data.
+
+C) DRAWING: {"w":W,"h":H,"alt":"...","items":[...]} on a W×H canvas (y down; W ≤ 640). Items:
+   line, arrow{both?}, poly{pts,closed?,fill?,smooth?}, rect{fill?: color | "hatch"}, circle{dot?}, ellipse, arc{x,y,r,a1,a2,arrow?}, text{v,s?,a?,b?,i?,rot?,bg?},
+   dim{x1,y1,x2,y2,v,side?}, wires{pts,nodes?:[vertex indexes]}, and PARTS:
+   {"t":"part","kind":K,"x1","y1","x2","y2","label?","value?","lside?":1|-1} two-terminal, K = wire, resistor, capacitor, polcap, inductor, diode, led, vsource (+ at x2 end), acsource, isource (arrow toward x2), depv, depi, battery, switch, fuse, lamp, spring, damper, rod
+   {"t":"part","kind":K,"x","y",...} single-point, K = ground, node, terminal, opamp (centered; − input at (x−30,y−12), + at (x−30,y+12), output (x+30,y); flip?), pin, roller, fixed{side:"left|right|top|bottom",len?}, force{angle:deg the force points (0 right, 90 down),len?,label?,from?:"tail"}, moment{dir:"cw|ccw",r?,label?}, axes, angle{a1,a2,r?,label?}
+   {"t":"part","kind":"dload","x1","y1","x2","y2","h1","h2","label"}: distributed load drawn above the member, arrows pointing at it (triangular if h1≠h2)
+   Build circuits from parts between grid points (snap to multiples of 20) and wires; put a node dot at every junction of 3+ wires.
+
+D) RAW SVG: {"svg":"<svg viewBox='0 0 W H' ...>...</svg>","alt":"..."}. Only for what A–C can't express (3D sketches, microstructures, crystal cells). No scripts, images or external links: they are stripped.
+
+Always: unknowns labeled "= ?" in red; labels inside the canvas and ≥14 px apart; plain Unicode math (σ, τ, ², √, −, °), no combining characters.
+For a "diagram" problem, give targets [{key,label,x,y,r}] in the figure's own coordinates: percent for A, pixels for C, and for B convert data to pixels (plot area x from 64 to W−24, y from 30 at the top to H−48 at the bottom; default W=560, H=320).`;
 
   // ---------- tool schemas ----------
   const problemSchema = {
@@ -108,6 +125,17 @@ For a "diagram" problem, give targets [{key,label,x,y,r}] in the figure's own co
         properties: { corrections: { type: "array", items: { type: "object", properties: {
           id: { type: "string" }, key: { type: "string" }, value: { type: "number" }, why: { type: "string" },
         } } }, notes: { type: "string" } },
+      },
+    },
+    figfix: {
+      name: "save_figure_fixes",
+      description: "Replace the figures that need fixing. Leave out figures that are fine.",
+      input_schema: {
+        type: "object", required: ["fixes"],
+        properties: { fixes: { type: "array", items: { type: "object", required: ["id", "figure"], properties: {
+          id: { type: "string" }, problem: { type: "string", description: "what was wrong" },
+          figure: { type: "object", additionalProperties: true }, targets: { type: "array", items: { type: "object" } },
+        } } } },
       },
     },
     grade: {
@@ -231,10 +259,28 @@ ${extra ? `Student's request: ${extra}` : ""}
 
 ${FIGURES}
 
-Every problem: ids unique in the set ("p1", "p2"...), a figure unless truly impossible, a one-nudge hint that gives no result, a full solution with units at every step. Numeric answers go in answers[] with a relative tol (0.01–0.02 typical). Worked problems have steps and no answers. Concept problems have a model answer.` },
+Before writing, look at how the provided files draw this topic's figures, and match that level of detail. Every problem: ids unique in the set ("p1", "p2"...), a figure unless truly impossible, a one-nudge hint that gives no result, a full solution with units at every step. Numeric answers go in answers[] with a relative tol (0.01–0.02 typical). Worked problems have steps and no answers. Concept problems have a model answer.` },
     ];
     const set = await call({ system: METHOD, content, tool: TOOLS.set, max_tokens: 24000, signal });
     return normalizeSet(set);
+  }
+
+  // Every figure rendered to PNG goes back to Claude, which fixes what doesn't read right.
+  async function reviewFigures(set, shots, signal) {
+    const content = [{ type: "text", text: `These are the rendered figures of a practice problem set, each with its problem and its JSON spec. Check each one like an exam author proofing the page:
+- Is anything clipped, overlapping, unreadable, or missing (a label, an axis, a component, a unit)?
+- Does the figure actually match the prompt (same values, same geometry)? Does it give away a value the student should find?
+- For course-figure crops: does the crop contain the whole figure, and do overlays and covers land on the right spots?
+- Is it as detailed as an exam figure in this subject would be?
+Return replacement figure specs only for the ones that need fixing, in the same formats.
+
+${FIGURES}` }];
+    for (const s of shots) {
+      content.push({ type: "text", text: `Problem ${s.id} (${s.kind}): ${s.title}\n${s.prompt.join(" ")}\nSpec: ${JSON.stringify(s.figure)}${s.targets ? `\nTargets: ${JSON.stringify(s.targets)}` : ""}` });
+      if (s.png) content.push({ type: "image", source: { type: "base64", media_type: "image/png", data: s.png.split(",")[1] } });
+      else content.push({ type: "text", text: `(render failed: ${s.error})` });
+    }
+    return call({ system: METHOD, content, tool: TOOLS.figfix, max_tokens: 16000, signal });
   }
 
   async function checkSet(set, signal) {
@@ -272,5 +318,5 @@ Every problem: ids unique in the set ("p1", "p2"...), a figure unless truly impo
     return s;
   }
 
-  window.Claude = { MODELS, readCourse, makeSet, checkSet, grade, nudge, normalizeSet, call };
+  window.Claude = { MODELS, readCourse, makeSet, reviewFigures, checkSet, grade, nudge, normalizeSet, call };
 })();

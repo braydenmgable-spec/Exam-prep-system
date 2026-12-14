@@ -145,10 +145,19 @@
     static hasHelpMarks(rec) { return !!rec?.strokes?.some(s => s.tool === "help"); }
   }
 
+  // Course figures name a file by path; tolerate a missing folder prefix or different case.
+  function resolveFile(files, path) {
+    if (!path) return null;
+    const p = String(path).toLowerCase(), base = p.split("/").pop();
+    return files.find(f => f.path === path) || files.find(f => f.path.toLowerCase() === p)
+      || files.find(f => f.path.toLowerCase().endsWith("/" + p)) || files.find(f => f.path.toLowerCase().split("/").pop() === base) || null;
+  }
+
   // ---------- the sheet ----------
   class Sheet {
     constructor(root, course, ctx) {
-      this.root = root; this.course = course; this.ctx = ctx; // ctx: { toast, busy, filesFor }
+      this.root = root; this.course = course; this.ctx = ctx; // ctx: { toast, busy, files }
+      Figures.setFileResolver(path => resolveFile(ctx.files || [], path));
       this.view = "probs";
       this.tick = null;
       // write pending pad strokes before the tab is hidden or closed (iPad kills background tabs)
@@ -380,22 +389,25 @@
       const last = w.attempts[w.attempts.length - 1];
       const placed = { ...(last?.placed || {}) };
       let active = null;
-      const markers = Figures.el("g", {}, svg);
+      let markers = null;
+      const tp = t => Figures.targetPoint(svg, t);
       const chips = targets.map(t => {
         const b = h("button", { class: "lchip", type: "button", "aria-pressed": "false", onclick: () => { active = t.key; chips.forEach(c => c.setAttribute("aria-pressed", String(c === b))); } }, t.label);
         return b;
       });
       const draw = (verdict) => {
+        if (!markers || !markers.isConnected) { markers = Figures.el("g", {}, svg); }
         markers.replaceChildren();
         targets.forEach((t, i) => {
           const at = placed[t.key];
           chips[i].classList.toggle("placed", !!at);
           if (!at) return;
-          const ok = verdict ? Math.hypot(at.x - t.x, at.y - t.y) <= (t.r || 24) : null;
+          const T = tp(t);
+          const ok = verdict ? Math.hypot(at.x - T.x, at.y - T.y) <= T.r : null;
           Figures.el("circle", { cx: at.x, cy: at.y, r: 7, fill: ok === null ? "var(--fig-warm)" : ok ? "var(--fig-green)" : "var(--fig-red)", stroke: "#fff", "stroke-width": 2 }, markers);
           const tx = Figures.el("text", { x: at.x + 10, y: at.y - 8, "font-size": 11, "font-weight": 600, fill: ok === null ? "var(--fig-warm)" : ok ? "var(--fig-green)" : "var(--fig-red)" }, markers);
           tx.textContent = t.label;
-          if (verdict && !ok) Figures.el("circle", { cx: t.x, cy: t.y, r: t.r || 24, fill: "none", stroke: "var(--fig-green)", "stroke-dasharray": "4 3" }, markers);
+          if (verdict && !ok) Figures.el("circle", { cx: T.x, cy: T.y, r: T.r, fill: "none", stroke: "var(--fig-green)", "stroke-dasharray": "4 3" }, markers);
         });
       };
       svg.addEventListener("click", e => {
@@ -405,10 +417,10 @@
         placed[active] = { x: Math.round(loc.x), y: Math.round(loc.y) };
         draw(null);
       });
-      draw(null);
+      svg.ready.then(() => draw(null));
       const check = (result) => {
         if (targets.some(t => !placed[t.key])) { result.replaceChildren(h("p", { class: "err" }, "Place every label first: tap a label, then tap the figure.")); return; }
-        const ok = targets.every(t => Math.hypot(placed[t.key].x - t.x, placed[t.key].y - t.y) <= (t.r || 24));
+        const ok = targets.every(t => { const T = tp(t); return Math.hypot(placed[t.key].x - T.x, placed[t.key].y - T.y) <= T.r; });
         draw(true);
         this.record(set, p, w, { placed: { ...placed }, correct: ok });
         if (ok) this.showSolution(result, p, "ok", w);
@@ -578,6 +590,7 @@
   }
 
   window.Sheet = Sheet;
+  window.resolveFile = resolveFile;
   window.Pad = Pad;
   window.h = h;
 })();

@@ -18,11 +18,12 @@
     const ctrl = new AbortController();
     const started = Date.now();
     const el = h("div", { class: "overlay", role: "alertdialog", "aria-live": "polite" },
-      h("div", { class: "card busy" }, h("div", { class: "spinner", "aria-hidden": "true" }), h("p", {}, msg), h("p", { class: "hint elapsed" }, "0 s"),
+      h("div", { class: "card busy" }, h("div", { class: "spinner", "aria-hidden": "true" }), h("p", { class: "busymsg" }, msg), h("p", { class: "hint elapsed" }, "0 s"),
         h("button", { class: "ghost", onclick: () => ctrl.abort() }, "Cancel")));
     document.body.append(el);
     const tick = setInterval(() => (el.querySelector(".elapsed").textContent = `${Math.round((Date.now() - started) / 1000)} s · big courses can take a couple of minutes`), 1000);
-    try { return await fn(ctrl.signal); }
+    const say = m => (el.querySelector(".busymsg").textContent = m);
+    try { return await fn(ctrl.signal, say); }
     catch (e) { if (e.name !== "AbortError") toast(e.message, 9000); return undefined; }
     finally { clearInterval(tick); el.remove(); }
   }
@@ -292,14 +293,39 @@
     const use = (pool.length ? pool : files.filter(f => f.selected && f.usable)).map(f => ({ ...f }));
     Ingest.autoSelect(use, budget);
     const chosen = use.filter(f => f.selected);
-    const set = await busy(`Claude is writing problems from ${chosen.length} file${chosen.length === 1 ? "" : "s"}…`, s => Claude.makeSet(c, chosen, { topics: topicIds, mode, extra }, s));
+    const set = await busy(`Claude is writing problems from ${chosen.length} file${chosen.length === 1 ? "" : "s"}…`, async (s, say) => {
+      const out = await Claude.makeSet(c, chosen, { topics: topicIds, mode, extra }, s);
+      say("Rendering every figure and having Claude proof them…");
+      try { await reviewSet(out, files, s); } catch (e) { if (e.name === "AbortError") throw e; toast(`Figure check skipped: ${e.message}`); }
+      return out;
+    });
     if (!set) return;
     const existing = await DB.byCourse("sets", c.id);
     const rec = { ...set, id: DB.uid("s"), courseId: c.id, created: Date.now(), order: existing.length, mode, topics: topicIds };
     await DB.put("sets", rec);
     c.lastSet = rec.id; await DB.put("courses", c);
-    toast(`"${set.title}" is ready: ${set.problems.length} problems.`);
+    toast(`"${set.title}" is ready: ${set.problems.length} problems${set.figureFixes ? `, ${set.figureFixes} figure${set.figureFixes > 1 ? "s" : ""} fixed in review` : ""}.`);
     location.hash = `#/course/${c.id}/practice`;
+  }
+
+  // Render each figure to PNG and let Claude fix what's clipped, wrong or too thin.
+  async function reviewSet(set, files, signal) {
+    Figures.setFileResolver(p => resolveFile(files, p));
+    const shots = [];
+    for (const p of set.problems) {
+      if (!p.figure) continue;
+      try { shots.push({ ...p, png: await Figures.toPng(Figures.render(p.figure, set.figs)) }); }
+      catch (e) { shots.push({ ...p, error: e.message }); }
+    }
+    if (!shots.length) return set;
+    const r = await Claude.reviewFigures(set, shots, signal);
+    let n = 0;
+    for (const f of r.fixes || []) {
+      const p = set.problems.find(q => q.id === f.id);
+      if (p && f.figure) { p.figure = f.figure; if (f.targets) p.targets = f.targets; n++; }
+    }
+    set.figureFixes = n;
+    return set;
   }
 
   async function materialsView(c, files) {
