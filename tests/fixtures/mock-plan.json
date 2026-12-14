@@ -1,0 +1,18 @@
+{
+  "facts": { "course": "Sample Course", "examName": "Exam 2", "date": "2026-12-20", "length": "75 min", "format": "4 calculation problems", "aids": "provided formula sheet, calculator" },
+  "topics": [
+    { "id": "t1", "name": "Reading rate plots", "summary": "Pull values off curves", "weight": 45, "basis": "study guide emphasis, 3 lecture pages", "files": ["Course/Lecture 01 - Intro.pdf"] },
+    { "id": "t2", "name": "Exponential decay", "summary": "Solve for t or Q", "weight": 35, "basis": "HW1, practice exam Q2", "files": ["Course/Lecture 02 - Rates.pdf"] },
+    { "id": "t3", "name": "Units and areas", "summary": "", "weight": 20, "basis": "practice exam Q1", "files": [] }
+  ],
+  "schedule": [
+    { "day": 1, "date": "Dec 15", "focus": ["t1"], "tasks": ["Worked → faded → solo on plot reading", "Gate check"], "hours": 5 },
+    { "day": 2, "date": "Dec 16", "focus": ["t2", "t1"], "tasks": ["New: decay", "Warm-up on t1"], "hours": 6 },
+    { "day": 3, "date": "Dec 19", "focus": ["t1", "t2", "t3"], "tasks": ["Timed practice exam", "Error-log review"], "hours": 4 }
+  ],
+  "reference": [{ "title": "Lines", "lines": ["y = m x + b"] }],
+  "notOnSheet": ["Q(t) = Q₀ e^(−t/τ)"],
+  "traps": ["Reading the wrong axis scale"],
+  "keyIssues": ["HW1 #3: posted 4.6 s, recomputed 4.16 s"],
+  "missing": ["Past exam solutions"]
+}

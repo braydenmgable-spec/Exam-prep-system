@@ -1,0 +1,569 @@
+/*
+ * The practice sheet for one course: problem sets, handwriting pads, answer checks,
+ * timed sets, the error log and the reference tab. All text from sets is rendered as
+ * text (never as HTML), since sets come from a model or from other people's files.
+ */
+(function () {
+  // ---------- tiny DOM helper ----------
+  function h(tag, attrs, ...kids) {
+    const n = document.createElement(tag);
+    for (const k in attrs || {}) {
+      const v = attrs[k];
+      if (v === undefined || v === null || v === false) continue;
+      if (k === "class") n.className = v;
+      else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+      else if (k === "style") n.style.cssText = v;
+      else n.setAttribute(k, v === true ? "" : v);
+    }
+    for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) n.append(c.nodeType ? c : String(c));
+    return n;
+  }
+  const KIND_LABEL = { worked: "Worked", faded: "Faded", solo: "Solo", concept: "Concept", pick: "Pick", diagram: "Diagram" };
+  const ERR_TYPES = ["concept", "setup", "algebra", "units", "misread", "recall", "application", "incomplete"];
+  const parseNum = s => {
+    const t = String(s).trim().replace(/[−–]/g, "-").replace(/,/g, "").replace(/×\s*10\^?\s*/i, "e").replace(/\s+/g, "");
+    if (!t || !/^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(t)) return NaN;
+    return parseFloat(t);
+  };
+  const close = (x, v, tol) => (v === 0 ? Math.abs(x) <= (tol || 0.01) : Math.abs(x - v) <= Math.abs(v) * (tol ?? 0.01) + 1e-12);
+  const keyOf = (setId, pid) => `${setId}__${pid}`;
+
+  // ---------- handwriting pad ----------
+  let penSeen = false;
+  const INK = "#17202a", HELP_INK = "#e06a1b";
+
+  class Pad {
+    constructor(rec, onChange) {
+      this.rec = rec;                       // { h, w, strokes: [{tool, pts:[[x,y,p]]}] }
+      this.onChange = onChange;
+      this.tool = "pen";
+      this.undoStack = [];
+      this.wrap = h("div", { class: "padwrap" });
+      this.canvas = h("canvas", { "aria-label": "Handwriting pad" });
+      this.wrap.append(this.canvas);
+      this.ctx = this.canvas.getContext("2d");
+      this.bind();
+      new ResizeObserver(() => this.resize()).observe(this.wrap);
+    }
+    toolbar() {
+      const btn = (label, tool, extra) => {
+        const b = h("button", { class: "tbtn", type: "button", "aria-pressed": String(this.tool === tool), onclick: () => {
+          this.tool = tool; bar.querySelectorAll("[data-tool]").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.tool === tool)));
+        } }, extra || "", label);
+        b.dataset.tool = tool;
+        return b;
+      };
+      const bar = h("div", { class: "tools" },
+        btn("Pen", "pen", h("span", { class: "sw", style: `background:${INK}` })), " ",
+        btn("Circle for help", "help", h("span", { class: "sw", style: `background:${HELP_INK}` })), " ",
+        btn("Eraser", "erase"),
+        h("button", { class: "tbtn", type: "button", onclick: () => this.undo() }, "Undo"),
+        h("button", { class: "tbtn", type: "button", onclick: () => this.clear() }, "Clear"),
+        h("button", { class: "tbtn", type: "button", onclick: () => { this.rec.h += 240; this.resize(); this.onChange(); } }, "More space"));
+      return bar;
+    }
+    resize() {
+      const w = this.wrap.clientWidth;
+      if (!w) return;
+      const dpr = window.devicePixelRatio || 1;
+      this.canvas.width = Math.round(w * dpr);
+      this.canvas.height = Math.round(this.rec.h * dpr);
+      this.canvas.style.height = this.rec.h + "px";
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this.rec.w = w;
+      this.redraw();
+    }
+    static drawStroke(ctx, s) {
+      ctx.save();
+      ctx.lineCap = "round"; ctx.lineJoin = "round";
+      ctx.globalCompositeOperation = s.tool === "erase" ? "destination-out" : "source-over";
+      ctx.strokeStyle = s.tool === "help" ? HELP_INK : INK;
+      const pts = s.pts;
+      for (let i = 1; i < pts.length; i++) {
+        const [x0, y0, p0] = pts[i - 1], [x1, y1, p1] = pts[i];
+        ctx.lineWidth = s.tool === "erase" ? 22 : s.tool === "help" ? 3 : 0.9 + 2.6 * ((p0 + p1) / 2);
+        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+      }
+      if (pts.length === 1 && s.tool !== "erase") { ctx.fillStyle = ctx.strokeStyle; ctx.beginPath(); ctx.arc(pts[0][0], pts[0][1], 1.6, 0, 7); ctx.fill(); }
+      ctx.restore();
+    }
+    redraw() {
+      this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      for (const s of this.rec.strokes) Pad.drawStroke(this.ctx, s);
+    }
+    bind() {
+      const c = this.canvas;
+      let cur = null;
+      const pt = e => { const r = c.getBoundingClientRect(); const p = e.pointerType === "mouse" ? 0.5 : e.pressure || 0.5; return [+(e.clientX - r.left).toFixed(1), +(e.clientY - r.top).toFixed(1), +p.toFixed(2)]; };
+      c.addEventListener("pointerdown", e => {
+        if (e.pointerType === "pen") penSeen = true;
+        if (e.pointerType === "touch" && penSeen) return; // palm rejection once a stylus has been used
+        e.preventDefault();
+        c.setPointerCapture(e.pointerId);
+        cur = { tool: this.tool, pts: [pt(e)] };
+        this.rec.strokes.push(cur);
+        this.undoStack = [];
+        Pad.drawStroke(this.ctx, cur);
+      });
+      c.addEventListener("pointermove", e => {
+        if (!cur) return;
+        const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+        for (const ev of evs) cur.pts.push(pt(ev));
+        Pad.drawStroke(this.ctx, { tool: cur.tool, pts: cur.pts.slice(-evs.length - 1) });
+      });
+      const end = () => { if (cur) { cur = null; this.onChange(); } };
+      c.addEventListener("pointerup", end);
+      c.addEventListener("pointercancel", end);
+      // finger scroll still works outside pads; inside, only block touch once a pen exists
+      c.addEventListener("touchstart", e => { if (!penSeen) e.preventDefault(); }, { passive: false });
+    }
+    undo() {
+      if (this.rec.strokes.length) { this.undoStack.push(this.rec.strokes.pop()); this.redraw(); this.onChange(); }
+      else if (this.cleared) { this.rec.strokes = this.cleared; this.cleared = null; this.redraw(); this.onChange(); }
+    }
+    clear() {
+      if (!this.rec.strokes.length) return;
+      this.cleared = this.rec.strokes; this.rec.strokes = []; this.redraw(); this.onChange();
+    }
+    // PNG on white, for Claude to read
+    static png(rec) {
+      if (!rec || !rec.strokes?.length) return null;
+      const w = rec.w || 700, c = document.createElement("canvas");
+      c.width = w; c.height = rec.h;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, w, rec.h);
+      const ink = document.createElement("canvas"); ink.width = w; ink.height = rec.h;
+      const ictx = ink.getContext("2d");
+      rec.strokes.forEach(s => Pad.drawStroke(ictx, s));
+      ctx.drawImage(ink, 0, 0);
+      return c.toDataURL("image/png");
+    }
+    static hasHelpMarks(rec) { return !!rec?.strokes?.some(s => s.tool === "help"); }
+  }
+
+  // ---------- the sheet ----------
+  class Sheet {
+    constructor(root, course, ctx) {
+      this.root = root; this.course = course; this.ctx = ctx; // ctx: { toast, busy, filesFor }
+      this.view = "probs";
+      this.tick = null;
+    }
+
+    async load() {
+      const [sets, work] = await Promise.all([DB.byCourse("sets", this.course.id), DB.byCourse("work", this.course.id)]);
+      this.sets = sets.sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || (a.created || 0) - (b.created || 0));
+      this.work = Object.fromEntries(work.map(w => [w.key, w]));
+      this.timers = {};
+      for (const s of this.sets) { const t = await DB.get("timers", s.id); if (t) this.timers[s.id] = t.start; }
+      if (!this.setId || !this.sets.some(s => s.id === this.setId)) this.setId = this.course.lastSet && this.sets.some(s => s.id === this.course.lastSet) ? this.course.lastSet : this.sets[this.sets.length - 1]?.id;
+    }
+
+    w(setId, pid) {
+      const k = keyOf(setId, pid);
+      return (this.work[k] ||= { key: k, courseId: this.course.id, setId, pid, attempts: [], help: [], pad: { h: 280, strokes: [] } });
+    }
+    save(rec) {
+      clearTimeout(rec._t);
+      rec._t = setTimeout(() => { const { _t, ...clean } = rec; DB.put("work", clean); }, 400);
+    }
+    saveNow(rec) { clearTimeout(rec._t); const { _t, ...clean } = rec; return DB.put("work", clean); }
+
+    get set() { return this.sets.find(s => s.id === this.setId); }
+
+    async render() {
+      await this.load();
+      clearInterval(this.tick);
+      const tab = (id, label) => h("button", { class: "tab", role: "tab", "aria-selected": String(this.view === id), onclick: () => { this.view = id; this.render(); } }, label);
+      this.timerEl = h("span", { class: "timer", hidden: true });
+      const body = this.view === "log" ? this.logView() : this.view === "ref" ? this.refView() : this.probView();
+      this.root.replaceChildren(
+        h("nav", { class: "topbar", role: "tablist", "aria-label": "Views" }, tab("probs", "Problems"), tab("log", `Error log${this.openCount() ? ` (${this.openCount()})` : ""}`), tab("ref", "Reference"), this.timerEl),
+        body);
+      this.startTicker();
+    }
+
+    // ----- problems view -----
+    probView() {
+      const wrap = h("section", { class: "stack" });
+      if (!this.sets.length) {
+        wrap.append(h("div", { class: "card empty" }, h("p", {}, "No problem sets yet."), h("p", { class: "hint" }, "Generate one from the Plan tab, or import a set file.")));
+        return wrap;
+      }
+      const sel = h("select", { "aria-label": "Problem set", onchange: e => { this.setId = e.target.value; this.course.lastSet = this.setId; DB.put("courses", this.course); this.render(); } },
+        ...this.sets.map(s => h("option", { value: s.id, selected: s.id === this.setId }, s.title)));
+      const set = this.set;
+      wrap.append(h("div", { class: "bar" }, h("label", { class: "status" }, "Problem set"), sel,
+        h("span", { class: "spacer" }),
+        h("button", { class: "ghost sm", onclick: () => this.checkSet() }, "Double-check answers"),
+        h("button", { class: "ghost sm", onclick: () => this.exportSet() }, "Export set"),
+        h("button", { class: "ghost sm danger", onclick: () => this.deleteSet() }, "Delete set")));
+      if (set.intro) wrap.append(h("p", { class: "intro" }, set.intro));
+      if (set.timed) {
+        const start = this.timers[set.id];
+        const total = set.problems.reduce((a, p) => a + (p.points || 0), 0);
+        if (!start) {
+          wrap.append(h("div", { class: "card startbox" },
+            h("h2", {}, `Timed set · ${set.timed} min${total ? ` · ${total} pts` : ""}`),
+            h("p", { class: "hint" }, "Problems stay hidden until you start. The clock keeps running if you leave the page. Late submissions are flagged."),
+            h("button", { class: "go", onclick: async () => { this.timers[set.id] = Date.now(); await DB.put("timers", { setId: set.id, start: this.timers[set.id] }); this.render(); } }, "Start the clock")));
+          return wrap;
+        }
+        wrap.append(this.scoreCard(set));
+      }
+      set.problems.forEach((p, i) => wrap.append(this.card(set, p, i)));
+      return wrap;
+    }
+
+    scoreCard(set) {
+      let got = 0, total = 0, graded = 0;
+      for (const p of set.problems) {
+        const pts = p.points || 0, w = this.work[keyOf(set.id, p.id)];
+        total += pts;
+        if (!w) continue;
+        if (typeof w.score === "number") { got += w.score * pts; graded++; }
+        else if (w.attempts.some(a => a.correct && !a.revealed && !a.late)) got += pts;
+      }
+      return h("div", { class: "card score" }, h("span", { class: "big" }, `${Math.round(got * 10) / 10} / ${total}`),
+        h("span", { class: "hint" }, graded ? `${graded} problem${graded > 1 ? "s" : ""} graded by Claude, the rest auto-scored from final answers` : "Auto-scored from final answers until you ask Claude to grade the work."));
+    }
+
+    late(set) {
+      const s = this.timers[set.id];
+      return !!(set.timed && s && Date.now() > s + set.timed * 60000);
+    }
+
+    card(set, p, i) {
+      const w = this.w(set.id, p.id);
+      const kids = [];
+      kids.push(h("div", { class: "head" }, h("span", { class: `chip ${p.kind}` }, KIND_LABEL[p.kind] || p.kind), h("h2", {}, `${i + 1}. ${p.title}`), p.points ? h("span", { class: "pts" }, `${p.points} pts`) : null));
+      kids.push(h("div", { class: "prompt" }, ...p.prompt.map(t => h("p", {}, t))));
+
+      // figure (diagram problems get tap-to-place)
+      let place = null;
+      if (p.figure) {
+        let svg = null;
+        try { svg = Figures.render(p.figure, set.figs); } catch (e) { kids.push(h("p", { class: "err" }, `Figure error: ${e.message}`)); }
+        if (svg) {
+          const fig = h("div", { class: `fig${p.kind === "diagram" ? " tap" : ""}` }, svg);
+          kids.push(fig);
+          if (p.kind === "diagram") { place = this.diagramUI(set, p, w, svg); kids.push(place.ui); }
+        }
+      }
+
+      if (p.steps?.length) {
+        const ol = h("ol", { class: "steps" }, ...p.steps.map(s => h("li", {}, s)));
+        kids.push(ol);
+        if (p.kind === "worked") kids.push(h("div", { class: "row" }, h("button", { class: "ghost sm", onclick: e => { ol.hidden = !ol.hidden; e.target.textContent = ol.hidden ? "Show the steps" : "Cover the steps and redo it on the pad"; } }, "Cover the steps and redo it on the pad")));
+      }
+
+      if (p.pad !== false && p.kind !== "pick") {
+        const pad = new Pad(w.pad, () => this.save(w));
+        kids.push(pad.toolbar(), pad.wrap);
+      }
+
+      const result = h("div", { class: "resultArea" });
+      if (p.kind === "pick") kids.push(this.pickUI(set, p, w, result));
+      else if (p.kind === "concept") kids.push(this.conceptUI(set, p, w, result));
+      else if (p.kind === "diagram") kids.push(h("div", { class: "row" }, h("button", { class: "go", onclick: () => place.check(result) }, "Check placements")));
+      else if (p.answers?.length && p.kind !== "worked") kids.push(this.answerUI(set, p, w, result));
+      kids.push(result);
+
+      // restore: solution already earned or revealed
+      if (w.attempts.some(a => a.correct || a.revealed) && p.kind !== "concept") this.showSolution(result, p, w.attempts.some(a => a.correct) ? "ok" : "bad");
+      if (p.kind === "worked" && p.solution?.length && !p.steps?.length) this.showSolution(result, p, "ok");
+
+      if (w.feedback) kids.push(this.feedbackBox(w));
+      if (p.kind !== "worked") {
+        kids.push(this.helpUI(set, p, w));
+        kids.push(h("div", { class: "row" }, h("button", { class: "ghost sm", onclick: e => this.gradeOne(set, p, w, e.target) }, w.feedback ? "Regrade my work with Claude" : "Grade my work with Claude")));
+      }
+      const card = h("article", { class: "card", id: `p-${p.id}` }, ...kids);
+      return card;
+    }
+
+    record(set, p, w, attempt) {
+      attempt.t = Date.now();
+      if (this.late(set)) attempt.late = true;
+      if (w.help.length) attempt.afterHelp = true;
+      w.attempts.push(attempt);
+      if (!attempt.correct) w.cleared = false;
+      this.saveNow(w);
+    }
+
+    answerUI(set, p, w, result) {
+      const inputs = {};
+      const last = w.attempts[w.attempts.length - 1];
+      const fields = p.answers.map(a => {
+        const inp = h("input", { inputmode: "decimal", autocomplete: "off", "aria-label": a.label, value: last?.answers?.[a.key] ?? "" });
+        inputs[a.key] = inp;
+        inp.addEventListener("keydown", e => { if (e.key === "Enter") submit(); });
+        return h("div", { class: "field" }, h("label", {}, a.label), h("div", { class: "in" }, inp, a.unit ? h("span", { class: "unit" }, a.unit) : null));
+      });
+      const submit = () => {
+        const answers = {}; let ok = true, blank = false;
+        for (const a of p.answers) {
+          const raw = inputs[a.key].value; answers[a.key] = raw;
+          const x = parseNum(raw);
+          if (raw.trim() === "") blank = true;
+          const good = !isNaN(x) && close(x, a.value, a.tol);
+          inputs[a.key].className = good ? "ok" : "bad";
+          ok = ok && good;
+        }
+        if (blank) { result.replaceChildren(h("p", { class: "err" }, "Fill every box first. Leave nothing blank on an exam either.")); return; }
+        this.record(set, p, w, { answers, correct: ok });
+        if (ok) this.showSolution(result, p, "ok", w);
+        else result.replaceChildren(h("div", { class: "result bad" },
+          h("b", {}, "Not yet."), h("p", {}, "Find the line on your pad where it went wrong before you touch the numbers."),
+          h("div", { class: "row" },
+            h("button", { class: "ghost", onclick: () => { Object.values(inputs).forEach(i => (i.className = "")); result.replaceChildren(); } }, "Try again"),
+            h("button", { class: "ghost", onclick: () => { this.record(set, p, w, { revealed: true, correct: false }); this.showSolution(result, p, "bad", w); this.refreshLogTab(); } }, "Show solution (logs a miss)"))));
+        this.refreshLogTab();
+      };
+      return h("div", { class: "answers" }, ...fields, h("button", { class: "go", onclick: submit }, "Check"));
+    }
+
+    pickUI(set, p, w, result) {
+      const name = `pick-${set.id}-${p.id}`;
+      const last = w.attempts[w.attempts.length - 1];
+      const opts = (p.choices || []).map(c => h("label", { class: "choice" }, h("input", { type: "radio", name, value: c.key, checked: last?.choice === c.key }), h("span", {}, c.text)));
+      const submit = () => {
+        const picked = opts.find(o => o.querySelector("input").checked);
+        if (!picked) { result.replaceChildren(h("p", { class: "err" }, "Pick one first.")); return; }
+        const choice = picked.querySelector("input").value, ok = choice === p.correct;
+        opts.forEach(o => o.classList.remove("ok", "bad"));
+        picked.classList.add(ok ? "ok" : "bad");
+        this.record(set, p, w, { choice, correct: ok });
+        if (ok) this.showSolution(result, p, "ok", w);
+        else result.replaceChildren(h("div", { class: "result bad" }, h("b", {}, "No."), h("p", {}, "Say why that option is wrong before you pick again."),
+          h("div", { class: "row" }, h("button", { class: "ghost", onclick: () => { this.record(set, p, w, { revealed: true, correct: false }); this.showSolution(result, p, "bad", w); } }, "Show solution (logs a miss)"))));
+        this.refreshLogTab();
+      };
+      return h("div", { class: "choices" }, ...opts, h("div", { class: "row" }, h("button", { class: "go", onclick: submit }, "Check")));
+    }
+
+    conceptUI(set, p, w, result) {
+      const last = w.attempts[w.attempts.length - 1];
+      const ta = h("textarea", { placeholder: "Answer in your own words, with the because, before you see anything.", "aria-label": "Your explanation" });
+      ta.value = last?.text || "";
+      const reveal = () => {
+        result.replaceChildren(h("div", { class: "result" },
+          p.model ? h("div", { class: "sol" }, h("h3", {}, "Full-credit answer"), h("p", {}, p.model)) : null,
+          p.solution?.length ? h("div", { class: "sol" }, ...p.solution.map(s => h("p", {}, s))) : null,
+          typeof w.selfScore === "number" ? h("p", { class: "hint" }, `You scored yourself ${w.selfScore === 1 ? "full" : w.selfScore === 0.5 ? "half" : "no"} credit.`) :
+          h("div", { class: "row" }, h("span", { class: "hint" }, "Grade yourself honestly:"),
+            ...[["Full: right, with the because", 1], ["Half: right facts, no because", 0.5], ["Missed it", 0]].map(([l, v]) =>
+              h("button", { class: "ghost sm", onclick: () => { w.selfScore = v; const a = w.attempts[w.attempts.length - 1]; if (a) a.correct = v === 1; if (v < 1) w.cleared = false; this.saveNow(w); reveal(); this.refreshLogTab(); } }, l)))));
+      };
+      if (last) reveal();
+      return h("div", { class: "stack" }, ta, h("div", { class: "row" }, h("button", { class: "go", onclick: () => {
+        if (ta.value.trim().length < 15) { result.replaceChildren(h("p", { class: "err" }, "Write a real answer first: a sentence with a because.")); return; }
+        this.record(set, p, w, { text: ta.value.trim(), correct: null }); reveal();
+      } }, "Submit, then show the answer")));
+    }
+
+    diagramUI(set, p, w, svg) {
+      const targets = p.targets || [];
+      const last = w.attempts[w.attempts.length - 1];
+      const placed = { ...(last?.placed || {}) };
+      let active = null;
+      const markers = Figures.el("g", {}, svg);
+      const chips = targets.map(t => {
+        const b = h("button", { class: "lchip", type: "button", "aria-pressed": "false", onclick: () => { active = t.key; chips.forEach(c => c.setAttribute("aria-pressed", String(c === b))); } }, t.label);
+        return b;
+      });
+      const draw = (verdict) => {
+        markers.replaceChildren();
+        targets.forEach((t, i) => {
+          const at = placed[t.key];
+          chips[i].classList.toggle("placed", !!at);
+          if (!at) return;
+          const ok = verdict ? Math.hypot(at.x - t.x, at.y - t.y) <= (t.r || 24) : null;
+          Figures.el("circle", { cx: at.x, cy: at.y, r: 7, fill: ok === null ? "var(--fig-warm)" : ok ? "var(--fig-green)" : "var(--fig-red)", stroke: "#fff", "stroke-width": 2 }, markers);
+          const tx = Figures.el("text", { x: at.x + 10, y: at.y - 8, "font-size": 11, "font-weight": 600, fill: ok === null ? "var(--fig-warm)" : ok ? "var(--fig-green)" : "var(--fig-red)" }, markers);
+          tx.textContent = t.label;
+          if (verdict && !ok) Figures.el("circle", { cx: t.x, cy: t.y, r: t.r || 24, fill: "none", stroke: "var(--fig-green)", "stroke-dasharray": "4 3" }, markers);
+        });
+      };
+      svg.addEventListener("click", e => {
+        if (!active) return;
+        const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+        const loc = pt.matrixTransform(svg.getScreenCTM().inverse());
+        placed[active] = { x: Math.round(loc.x), y: Math.round(loc.y) };
+        draw(null);
+      });
+      draw(null);
+      const check = (result) => {
+        if (targets.some(t => !placed[t.key])) { result.replaceChildren(h("p", { class: "err" }, "Place every label first: tap a label, then tap the figure.")); return; }
+        const ok = targets.every(t => Math.hypot(placed[t.key].x - t.x, placed[t.key].y - t.y) <= (t.r || 24));
+        draw(true);
+        this.record(set, p, w, { placed: { ...placed }, correct: ok });
+        if (ok) this.showSolution(result, p, "ok", w);
+        else result.replaceChildren(h("div", { class: "result bad" }, h("b", {}, "Some labels are off."), h("p", {}, "Red dots are wrong; dashed green circles show where they belong. Move them and check again."),
+          h("button", { class: "ghost", onclick: () => { this.record(set, p, w, { revealed: true, correct: false }); this.showSolution(result, p, "bad", w); } }, "Show solution (logs a miss)")));
+        this.refreshLogTab();
+      };
+      return { ui: h("div", { class: "labels" }, h("span", { class: "hint" }, "Tap a label, then tap where it goes:"), ...chips), check };
+    }
+
+    showSolution(result, p, tone, w) {
+      const assisted = w && w.help?.length && tone === "ok";
+      result.replaceChildren(h("div", { class: `result ${tone}` },
+        h("b", {}, tone === "ok" ? (assisted ? "Correct, with help. That counts as assisted until a fresh retest." : "Correct.") : "Solution"),
+        p.answers?.length ? h("p", { class: "mono" }, p.answers.map(a => `${a.label} = ${a.value}${a.unit ? " " + a.unit : ""}`).join("   ·   ")) : null,
+        p.solution?.length ? h("div", { class: "sol" }, ...p.solution.map(s => h("p", { class: "mono" }, s))) : null));
+    }
+
+    feedbackBox(w) {
+      return h("div", { class: "fb" }, h("span", { class: "eyebrow" }, `Claude's grade${typeof w.score === "number" ? ` · ${Math.round(w.score * 100)}%` : ""}${w.errType && w.errType !== "none" ? ` · ${w.errType}` : ""}`), h("p", {}, w.feedback));
+    }
+
+    helpUI(set, p, w) {
+      const thread = h("div", { class: "thread" }, ...w.help.map(m => [m.me ? h("div", { class: "msg me" }, m.me) : null, h("div", { class: "msg ta" }, m.ta)]).flat());
+      const note = h("textarea", { placeholder: "What are you stuck on? (optional)", "aria-label": "What you're stuck on" });
+      const btn = h("button", { class: "ghost", onclick: async () => {
+        const png = Pad.png(w.pad);
+        if (!Pad.hasHelpMarks(w.pad) && !note.value.trim()) { status.textContent = "Circle the spot with the orange pen, or say what's stuck."; return; }
+        btn.disabled = true; status.textContent = "Asking Claude for one nudge…";
+        try {
+          const ta = p.hint && !w.help.length && !(await DB.setting("apiKey")) ? p.hint : await Claude.nudge(p, png, note.value.trim(), w.help);
+          w.help.push({ me: note.value.trim(), ta, t: Date.now() });
+          await this.saveNow(w);
+          thread.append(...[note.value.trim() ? h("div", { class: "msg me" }, note.value.trim()) : null, h("div", { class: "msg ta" }, ta)].filter(Boolean));
+          note.value = ""; status.textContent = "Logged as a help request. A solve after help counts as assisted.";
+          this.refreshLogTab();
+        } catch (e) { status.textContent = e.message; }
+        btn.disabled = false;
+      } }, "Get one nudge");
+      const status = h("span", { class: "hint" });
+      return h("details", { class: "help", open: w.help.length ? true : null }, h("summary", {}, `Stuck?${w.help.length ? ` (${w.help.length} nudge${w.help.length > 1 ? "s" : ""} used)` : ""}`),
+        h("p", { class: "hint" }, "Circle where you're stuck with the orange pen. You get a nudge, never the answer."), thread, note, h("div", { class: "row" }, btn, status));
+    }
+
+    async gradeOne(set, p, w, btn) {
+      if (!w.attempts.length && !w.pad.strokes.length) { this.ctx.toast("Attempt it first: work on the pad and submit an answer."); return; }
+      btn.disabled = true; const label = btn.textContent; btn.textContent = "Grading…";
+      try {
+        const g = await Claude.grade(p, w, Pad.png(w.pad));
+        Object.assign(w, { feedback: g.feedback, score: g.score, errType: g.errType === "none" ? (w.errType || null) : g.errType, cleared: !!g.cleared && !w.help.length && !w.attempts.some(a => a.revealed) });
+        await this.saveNow(w);
+        this.render().then(() => document.getElementById(`p-${p.id}`)?.scrollIntoView({ block: "start" }));
+      } catch (e) { this.ctx.toast(e.message); btn.disabled = false; btn.textContent = label; }
+    }
+
+    async checkSet() {
+      const set = this.set;
+      if (!set.problems.some(p => p.answers?.length)) { this.ctx.toast("No numeric answers to check in this set."); return; }
+      await this.ctx.busy("Claude is recomputing every answer independently…", async signal => {
+        const r = await Claude.checkSet(set, signal);
+        const fixes = r.corrections || [];
+        if (!fixes.length) { this.ctx.toast("Every answer held up on an independent recompute."); return; }
+        for (const c of fixes) {
+          const a = set.problems.find(p => p.id === c.id)?.answers?.find(a => a.key === c.key);
+          if (a) { a.flag = `Recheck said ${c.value}: ${c.why || ""}`.trim(); }
+        }
+        await DB.put("sets", set);
+        this.ctx.toast(`${fixes.length} answer${fixes.length > 1 ? "s" : ""} disputed: ${fixes.map(c => `${c.id} ${c.key} → ${c.value}`).join("; ")}. Work those by hand before trusting either value.`, 12000);
+      });
+    }
+
+    exportSet() {
+      const { id, courseId, ...set } = this.set;
+      const blob = new Blob([JSON.stringify(set, null, 2)], { type: "application/json" });
+      const a = h("a", { href: URL.createObjectURL(blob), download: `${set.title.replace(/[^\w\s.-]+/g, "").trim() || "problem-set"}.json` });
+      a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    }
+
+    async deleteSet() {
+      if (!confirm(`Delete "${this.set.title}" and the work on it?`)) return;
+      const set = this.set;
+      await DB.del("sets", set.id); await DB.del("timers", set.id);
+      for (const p of set.problems) await DB.del("work", keyOf(set.id, p.id));
+      this.setId = null; this.render();
+    }
+
+    // ----- error log -----
+    entries() {
+      const out = [];
+      for (const set of this.sets) for (const p of set.problems) {
+        const w = this.work[keyOf(set.id, p.id)];
+        if (!w) continue;
+        const missed = p.kind !== "concept" && w.attempts.some(a => a.correct === false && !a.revealed);
+        const revealed = w.attempts.some(a => a.revealed);
+        const assisted = w.help.length > 0 && w.attempts.some(a => a.correct);
+        const selfLow = typeof w.selfScore === "number" && w.selfScore < 1;
+        const graded = typeof w.score === "number" && w.score < 1;
+        if (missed || revealed || assisted || selfLow || graded) out.push({ set, p, w, missed, revealed, assisted });
+      }
+      return out;
+    }
+    openCount() { return this.entries().filter(e => !e.w.cleared).length; }
+    refreshLogTab() {
+      const t = this.root.querySelectorAll(".tab")[1];
+      if (t) { this.work = { ...this.work }; const n = this.openCount(); t.textContent = `Error log${n ? ` (${n})` : ""}`; }
+    }
+
+    logView() {
+      const es = this.entries();
+      const open = es.filter(e => !e.w.cleared);
+      const byType = {};
+      open.forEach(e => { const k = e.w.errType || "untagged"; byType[k] = (byType[k] || 0) + 1; });
+      const tl = (n, l) => h("div", { class: "tl" }, h("b", {}, n), h("span", {}, l));
+      const sec = h("section", { class: "stack" },
+        h("div", { class: "card" }, h("h2", {}, "Error log"),
+          h("p", { class: "hint" }, "Every miss, revealed solution and help-assisted solve lands here. Tag each one. It stays open until you clear it with a correct, unassisted retest."),
+          h("div", { class: "tally" }, tl(open.length, "open"), tl(es.length - open.length, "cleared"), ...Object.entries(byType).map(([k, n]) => tl(n, k)))));
+      if (!es.length) sec.append(h("p", { class: "empty" }, "Nothing logged yet."));
+      for (const e of [...open, ...es.filter(x => x.w.cleared)]) {
+        const { set, p, w } = e;
+        const tagSel = h("select", { "aria-label": "Error type", onchange: ev => { w.errType = ev.target.value || null; this.saveNow(w); this.render(); } },
+          h("option", { value: "" }, "Tag error type…"), ...ERR_TYPES.map(t => h("option", { value: t, selected: w.errType === t }, t)));
+        sec.append(h("div", { class: `entry${w.cleared ? " cleared" : e.assisted && !e.missed && !e.revealed ? " assist" : ""}` },
+          h("div", { class: "row" }, h("b", {}, p.title), w.errType ? h("span", { class: "etype" }, w.errType) : null),
+          h("span", { class: "meta" }, [set.title, e.missed && "missed", e.revealed && "revealed solution", e.assisted && "assisted", typeof w.selfScore === "number" && w.selfScore < 1 && `self-graded ${w.selfScore ? "half" : "no"} credit`, typeof w.score === "number" && `graded ${Math.round(w.score * 100)}%`].filter(Boolean).join(" · ")),
+          w.feedback ? h("p", {}, w.feedback) : null,
+          h("div", { class: "row" }, tagSel,
+            h("button", { class: "ghost sm", onclick: () => { this.view = "probs"; this.setId = set.id; this.render().then(() => document.getElementById(`p-${p.id}`)?.scrollIntoView()); } }, "Go to problem"),
+            h("button", { class: "ghost sm", onclick: () => { w.cleared = !w.cleared; this.saveNow(w); this.render(); } }, w.cleared ? "Reopen" : "Retest passed: clear"))));
+      }
+      return sec;
+    }
+
+    // ----- reference -----
+    refView() {
+      const plan = this.course.plan || {};
+      const sec = h("section", { class: "stack" });
+      const sheets = (this.ctx.files || []).filter(f => f.role === "formula" && f.blob);
+      for (const f of sheets) {
+        const url = URL.createObjectURL(f.blob);
+        sec.append(h("div", { class: "card" }, h("h2", {}, f.path.split("/").pop()),
+          f.kind === "image" ? h("img", { src: url, alt: "Formula sheet", class: "refimg" })
+            : f.kind === "pdf" ? h("object", { data: url, type: "application/pdf", class: "refpdf" }, h("a", { href: url, target: "_blank" }, "Open the formula sheet"))
+            : h("a", { href: url, download: f.path.split("/").pop() }, "Download")));
+      }
+      if (plan.reference?.length) sec.append(h("div", { class: "card" }, h("h2", {}, "Formula sheet (transcribed)"),
+        ...plan.reference.map(g => h("div", { class: "refgrp" }, h("h3", {}, g.title), ...g.lines.map(l => h("p", { class: "mono" }, l))))));
+      if (plan.notOnSheet?.length) sec.append(h("div", { class: "card" }, h("h2", {}, "Not on the sheet: memorize these"), h("ul", {}, ...plan.notOnSheet.map(x => h("li", {}, x)))));
+      if (!sec.children.length) sec.append(h("p", { class: "empty" }, "No formula sheet yet. Tag a file as \"Formula / equation sheet\" in Materials, or read the course with Claude."));
+      return sec;
+    }
+
+    // ----- timer -----
+    startTicker() {
+      const set = this.set;
+      if (this.view !== "probs" || !set?.timed || !this.timers[set.id]) return;
+      const upd = () => {
+        const left = Math.round((this.timers[set.id] + set.timed * 60000 - Date.now()) / 1000);
+        const a = Math.abs(left), txt = `${Math.floor(a / 60)}:${String(a % 60).padStart(2, "0")}`;
+        this.timerEl.hidden = false;
+        this.timerEl.textContent = left >= 0 ? txt : `Over by ${txt}`;
+        this.timerEl.classList.toggle("low", left < 120);
+      };
+      upd(); this.tick = setInterval(upd, 1000);
+    }
+    destroy() { clearInterval(this.tick); }
+  }
+
+  window.Sheet = Sheet;
+  window.Pad = Pad;
+  window.h = h;
+})();

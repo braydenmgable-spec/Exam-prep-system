@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Exam Prep System</title>
+  <meta name="description" content="Turn a zip of course materials into a study plan and hand-worked practice problems, built by Claude from your course's own files.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2317202a'/%3E%3Cpath d='M9 17l5 5 9-12' stroke='%235fbf86' stroke-width='3.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@700;800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+  <link rel="stylesheet" href="app/style.css">
+</head>
+<body>
+  <main id="app" class="wrap"><p class="empty">Loading…</p></main>
+  <div id="toasts" aria-live="polite"></div>
+  <noscript><p class="empty">This app needs JavaScript.</p></noscript>
+
+  <script src="app/vendor/jszip.min.js"></script>
+  <script src="app/db.js"></script>
+  <script src="app/figures.js"></script>
+  <script src="app/ingest.js"></script>
+  <script src="app/claude.js"></script>
+  <script src="app/sheet.js"></script>
+  <script src="app/main.js"></script>
+</body>
+</html>

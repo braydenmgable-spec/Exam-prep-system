@@ -1,0 +1,82 @@
+# Exam Prep System
+
+**Drop in a zip of your course. Get a study plan and hand-worked practice problems in your course's own notation.**
+
+A browser app that turns course materials (slides, lecture notes, homework, solutions, past exams, formula sheets) into an evidence-based study system. Claude reads everything, weights each topic by what the exam will likely test, and writes problems you solve by hand on a handwriting pad. Then it grades the *work*, not just the final number.
+
+**[Try it →](https://YOUR-USERNAME.github.io/exam-prep-system/)** · bring your own Anthropic API key
+
+![Topic map and day-by-day plan](docs/screenshots/plan.png)
+
+## Why
+
+Most studying is rereading slides and feeling prepared. The research on learning says something different: worked examples before practice, retrieval over review, spacing, interleaving, and an honest record of what you got wrong. This app enforces that method ([details](docs/METHOD.md)) instead of leaving it to willpower the night before an exam.
+
+## What it does
+
+- **Reads your whole course.** Drop a zip; junk files are skipped, and each file is sorted as slides, homework, solutions, past exam, study guide or formula sheet. PDFs go to Claude whole, so it sees the figures and handwritten solutions, not just the text.
+- **Builds a plan.** Topic map with estimated exam weights (and what each weight rests on), a day-by-day schedule to the exam date, the traps in your material, what's *not* on the formula sheet, and posted solutions that look wrong.
+- **Writes practice in the right order.** New topics go worked → faded → solo. Mixed sets interleave topics. Timed practice exams match the real format.
+- **Diagrams by default.** A small figure engine renders plots and drawings from compact JSON, so nearly every problem has one, and "read it off the graph" problems really make you read it off the graph.
+- **Handwriting pad.** Stylus pressure, palm rejection once a pen is detected, eraser, undo, more space.
+- **Help that doesn't give it away.** Circle where you're stuck with the orange pen; "Stuck?" gets one nudge, never the answer, and the solve is logged as assisted.
+- **Grades the work.** "Grade my work" sends your pad to Claude, which marks the setup, names the slip, gives partial credit and tags the error type.
+- **Error log.** Every miss, reveal and assisted solve, tagged, until a clean retest clears it.
+
+| | |
+|---|---|
+| ![Practice sheet](docs/screenshots/practice.png) | ![Error log](docs/screenshots/error-log.png) |
+
+## Privacy and cost
+
+- **Your files stay in your browser** (IndexedDB). The only place they're sent is the Anthropic API, using your own key, when you ask Claude to read or write something. There is no server.
+- **Multiple courses.** Each keeps its own files, plan, sets and progress, and it's all there when you come back.
+- **Moving devices:** *Export backup* saves a course as one file, and *Import backup* restores it anywhere.
+- **Cost:** you pay Anthropic directly. Reading a full course is roughly a few dollars on Sonnet, much less on Haiku. You can set a token budget per request, and the materials list shows what each file costs before anything is sent.
+
+## How it's built
+
+No framework, no build step, no backend. Plain HTML, CSS and JavaScript, deployable on GitHub Pages.
+
+| File | Role |
+|---|---|
+| `app/main.js` | Course library, new-course flow, plan view, routing, settings, backups |
+| `app/ingest.js` | Unzips in the browser, classifies files, extracts text from .pptx/.docx, estimates token cost |
+| `app/claude.js` | Anthropic API calls; the method as a system prompt; every structured result comes back through a forced tool call with a JSON schema |
+| `app/sheet.js` | The practice sheet: pads, answer checking, six problem types, timer, error log |
+| `app/figures.js` | The diagram engine: plots and drawings from JSON; `fn` strings limited to math so shared sets can't run code |
+| `app/db.js` | IndexedDB storage and one-file backups |
+| `tests/e2e.py` | Playwright test of the full flow with the API mocked |
+
+Problem sets are plain JSON ([format](docs/SET_FORMAT.md)), so you can write one by hand or share one.
+
+## Run it locally
+
+```bash
+git clone https://github.com/YOUR-USERNAME/exam-prep-system.git
+cd exam-prep-system
+python3 -m http.server 8000     # then open http://localhost:8000
+```
+
+It needs a local server, not a double-clicked file, because browsers restrict IndexedDB and file reads on `file://`.
+
+### Tests
+
+```bash
+pip install playwright && python3 -m playwright install chromium
+python3 -m http.server 8765 &
+python3 tests/e2e.py
+```
+
+The test walks the real flow (zip upload, plan, set generation, every problem type, grading, error log, backup round trip) with the Anthropic API mocked, so no key is needed.
+
+## Limitations
+
+- **Answer keys are model-generated.** Claude is told to work every answer twice, and "Double-check answers" runs an independent recompute, but treat a disputed answer as disputed until you've worked it by hand.
+- **Storage is per browser.** Clearing site data deletes your courses; export backups you care about.
+- **Very large courses** won't fit in one request. The materials list lets you choose what's sent, prioritizing the formula sheet, study guide and past exams.
+- **Don't publish course materials.** Your professor's slides and exams are theirs. This repo contains none, and you shouldn't commit any.
+
+## License
+
+MIT. See [LICENSE](LICENSE). Bundles [JSZip](https://stuk.github.io/jszip/) (MIT).

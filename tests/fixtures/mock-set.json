@@ -1,0 +1,54 @@
+{
+  "title": "Test set: every problem type",
+  "intro": "Fixture for the end-to-end test. Fictional numbers.",
+  "problems": [
+    {
+      "id": "p1", "kind": "worked", "title": "Read a value off a decay curve",
+      "prompt": ["A quantity decays as shown. Find its value at t = 3 s."],
+      "figure": { "gen": "plot", "x": [0, 10], "y": [0, 25], "xlabel": "time t (s)", "ylabel": "Q (units)", "series": [{ "fn": "20*exp(-x/3)" }], "vlines": [{ "x": 3, "label": "t = 3 s" }] },
+      "steps": ["Find t = 3 s on the x-axis.", "Go up to the curve, then across to the Q axis.", "Q ≈ 7.4 units", "Sanity: below the starting value of 20, so it's decayed. ✓"],
+      "solution": ["Q(3) = 20·e^(−1) = 7.36 units"]
+    },
+    {
+      "id": "p2", "kind": "faded", "title": "Same curve, solve for time",
+      "prompt": ["Using the same curve, when does Q reach 5 units?"],
+      "figure": { "gen": "plot", "x": [0, 10], "y": [0, 25], "xlabel": "time t (s)", "ylabel": "Q (units)", "series": [{ "fn": "20*exp(-x/3)" }], "hlines": [{ "y": 5, "label": "Q = 5" }] },
+      "steps": ["Q = 20·e^(−t/3)", "5 / 20 = ____", "t = −3·ln(____) = ____ s"],
+      "answers": [{ "key": "t", "label": "t", "unit": "s", "value": 4.1589, "tol": 0.02 }],
+      "hint": "Divide both sides by 20 first, then take the natural log.",
+      "solution": ["5/20 = 0.25", "t = −3·ln(0.25) = 4.16 s"]
+    },
+    {
+      "id": "p3", "kind": "solo", "title": "Rectangle area from a drawing", "points": 10,
+      "prompt": ["Find the area of the shaded plate. Dimensions are on the figure."],
+      "figure": { "w": 420, "h": 200, "alt": "Plate 30 mm by 12 mm", "items": [
+        { "t": "rect", "x": 80, "y": 50, "w": 260, "h": 100, "fill": "fill" },
+        { "t": "dim", "x1": 80, "y1": 170, "x2": 340, "y2": 170, "v": "30 mm", "side": "below" },
+        { "t": "dim", "x1": 360, "y1": 50, "x2": 360, "y2": 150, "v": "12 mm" },
+        { "t": "text", "x": 210, "y": 30, "v": "A = ?", "c": "red", "a": "middle", "b": true } ] },
+      "answers": [{ "key": "A", "label": "A", "unit": "mm²", "value": 360, "tol": 0.01 }],
+      "hint": "Which two dimensions multiply for a rectangle?",
+      "solution": ["A = 30 mm × 12 mm = 360 mm²"]
+    },
+    {
+      "id": "p4", "kind": "concept", "title": "Why the curve flattens",
+      "prompt": ["Why does the decay curve flatten out at later times?"],
+      "model": "Because the rate of decrease is proportional to how much is left; as Q shrinks, so does the rate.",
+      "solution": ["dQ/dt = −Q/3, so the slope shrinks with Q."]
+    },
+    {
+      "id": "p5", "kind": "pick", "title": "Initial value",
+      "prompt": ["What is Q at t = 0?"],
+      "choices": [{ "key": "a", "text": "0" }, { "key": "b", "text": "20" }, { "key": "c", "text": "25" }],
+      "correct": "b",
+      "solution": ["Q(0) = 20·e⁰ = 20"]
+    },
+    {
+      "id": "p6", "kind": "diagram", "title": "Label the curve",
+      "prompt": ["Place each label on the curve."],
+      "figure": { "gen": "plot", "x": [0, 10], "y": [0, 25], "xlabel": "time t (s)", "ylabel": "Q (units)", "series": [{ "fn": "20*exp(-x/3)" }] },
+      "targets": [{ "key": "start", "label": "Starting value", "x": 64, "y": 78.4, "r": 26 }, { "key": "t3", "label": "Q at t = 3 s", "x": 205.6, "y": 200.8, "r": 26 }],
+      "solution": ["Starting value at t = 0, Q = 20.", "At t = 3 s, Q ≈ 7.4."]
+    }
+  ]
+}

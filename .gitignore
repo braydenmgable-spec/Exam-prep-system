@@ -1,0 +1,7 @@
+# Never commit course materials or backups
+*.zip
+!tests/fixtures/sample-course.zip
+*backup.json
+course-materials/
+__pycache__/
+.DS_Store

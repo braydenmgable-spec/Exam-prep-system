@@ -1,0 +1,353 @@
+/*
+ * App shell: course library → course (Plan · Practice · Materials), settings, backups.
+ * Routes live in the URL hash: #/  #/new  #/course/<id>/<tab>
+ */
+(function () {
+  const $ = s => document.querySelector(s);
+  const app = $("#app");
+  const DEFAULT_BUDGET = 150000;
+  let sheet = null;
+
+  // ---------- feedback ----------
+  function toast(msg, ms = 5000) {
+    const t = h("div", { class: "toast", role: "status" }, msg);
+    $("#toasts").append(t);
+    setTimeout(() => t.remove(), ms);
+  }
+  async function busy(msg, fn) {
+    const ctrl = new AbortController();
+    const started = Date.now();
+    const el = h("div", { class: "overlay", role: "alertdialog", "aria-live": "polite" },
+      h("div", { class: "card busy" }, h("div", { class: "spinner", "aria-hidden": "true" }), h("p", {}, msg), h("p", { class: "hint elapsed" }, "0 s"),
+        h("button", { class: "ghost", onclick: () => ctrl.abort() }, "Cancel")));
+    document.body.append(el);
+    const tick = setInterval(() => (el.querySelector(".elapsed").textContent = `${Math.round((Date.now() - started) / 1000)} s · big courses can take a couple of minutes`), 1000);
+    try { return await fn(ctrl.signal); }
+    catch (e) { if (e.name !== "AbortError") toast(e.message, 9000); return undefined; }
+    finally { clearInterval(tick); el.remove(); }
+  }
+  const ctx = { toast, busy, files: [] };
+
+  // ---------- settings ----------
+  async function openSettings(reason) {
+    const key = (await DB.setting("apiKey")) || "";
+    const model = (await DB.setting("model")) || Claude.MODELS[0].id;
+    const budget = (await DB.setting("budget")) || DEFAULT_BUDGET;
+    const keyIn = h("input", { type: "password", value: key, placeholder: "sk-ant-…", autocomplete: "off", "aria-label": "Anthropic API key" });
+    const modelSel = h("select", { "aria-label": "Model" }, ...Claude.MODELS.map(m => h("option", { value: m.id, selected: m.id === model }, m.label)));
+    const budgetIn = h("input", { type: "number", min: 20000, step: 10000, value: budget, "aria-label": "Token budget per request" });
+    const dlg = h("dialog", { class: "dlg" },
+      h("form", { method: "dialog", class: "stack" },
+        h("h2", {}, "Settings"),
+        reason ? h("p", { class: "note" }, reason) : null,
+        h("label", { class: "field" }, h("span", {}, "Anthropic API key"), keyIn),
+        h("p", { class: "hint" }, "Get one at console.anthropic.com. It's stored only in this browser and sent only to api.anthropic.com. You pay Anthropic directly for what you use; reading a whole course costs roughly a few dollars on Sonnet, less on Haiku."),
+        h("label", { class: "field" }, h("span", {}, "Model"), modelSel),
+        h("label", { class: "field" }, h("span", {}, "Most material per request (tokens)"), budgetIn),
+        h("p", { class: "hint" }, "A PDF page is roughly 2,000 tokens. Raise this only if your model and account allow bigger requests."),
+        h("div", { class: "row" },
+          h("button", { class: "go", value: "save" }, "Save"),
+          h("button", { class: "ghost", value: "cancel" }, "Cancel"),
+          key ? h("button", { class: "ghost danger", value: "forget" }, "Forget key") : null)));
+    document.body.append(dlg);
+    dlg.showModal();
+    return new Promise(res => dlg.addEventListener("close", async () => {
+      if (dlg.returnValue === "save") {
+        await DB.setting("apiKey", keyIn.value.trim()); await DB.setting("model", modelSel.value); await DB.setting("budget", Math.max(20000, +budgetIn.value || DEFAULT_BUDGET));
+        toast("Saved.");
+      } else if (dlg.returnValue === "forget") { await DB.setting("apiKey", ""); toast("Key removed from this browser."); }
+      dlg.remove(); res(dlg.returnValue);
+    }));
+  }
+  async function needKey() {
+    if (await DB.setting("apiKey")) return true;
+    await openSettings("Claude needs your API key to read the course and write problems.");
+    return !!(await DB.setting("apiKey"));
+  }
+
+  // ---------- backups ----------
+  async function exportCourse(id) {
+    const data = await busy("Packing the backup…", () => DB.exportCourse(id));
+    if (!data) return;
+    const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+    const a = h("a", { href: URL.createObjectURL(blob), download: `${data.course.name.replace(/[^\w\s.-]+/g, "").trim() || "course"} backup.json` });
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+  }
+  function pickFile(accept, multiple) {
+    return new Promise(res => {
+      const i = h("input", { type: "file", accept, multiple: multiple || null, style: "display:none" });
+      i.addEventListener("change", () => { res(i.files); i.remove(); });
+      document.body.append(i); i.click();
+    });
+  }
+  async function importBackup() {
+    const files = await pickFile(".json");
+    if (!files?.length) return;
+    const course = await busy("Restoring…", async () => DB.importCourse(JSON.parse(await files[0].text())));
+    if (course) { toast(`Restored "${course.name}".`); location.hash = `#/course/${course.id}/plan`; }
+  }
+
+  // ---------- library ----------
+  async function library() {
+    const courses = (await DB.all("courses")).sort((a, b) => (b.touched || b.created) - (a.touched || a.created));
+    const cards = await Promise.all(courses.map(async c => {
+      const [sets, work] = await Promise.all([DB.byCourse("sets", c.id), DB.byCourse("work", c.id)]);
+      const open = work.filter(w => !w.cleared && (w.attempts.some(a => a.correct === false) || w.help.length || (typeof w.score === "number" && w.score < 1))).length;
+      const days = c.setup?.date ? Math.ceil((new Date(c.setup.date + "T09:00") - Date.now()) / 864e5) : null;
+      return h("a", { class: "card course", href: `#/course/${c.id}/plan` },
+        h("span", { class: "eyebrow" }, c.setup?.exam || "Course"),
+        h("h2", {}, c.name),
+        h("div", { class: "meta" }, [days !== null && (days >= 0 ? `${days} day${days === 1 ? "" : "s"} to exam` : "exam passed"), `${sets.length} set${sets.length === 1 ? "" : "s"}`, open && `${open} open in error log`, !c.plan && "not read yet"].filter(Boolean).join(" · ")));
+    }));
+    app.replaceChildren(
+      h("header", { class: "hero" },
+        h("span", { class: "eyebrow" }, "Exam Prep System"),
+        h("h1", {}, "From course files to exam-ready."),
+        h("p", { class: "lede" }, "Drop in a zip of your course: slides, lectures, homework, solutions, past exams. Claude reads all of it, builds a plan weighted by what the exam will test, and writes practice problems in your course's own notation. You work them by hand on the page.")),
+      h("div", { class: "row" },
+        h("a", { class: "go", href: "#/new" }, "+ New course"),
+        h("button", { class: "ghost", onclick: importBackup }, "Import backup"),
+        h("span", { class: "spacer" }),
+        h("button", { class: "ghost", onclick: () => openSettings() }, "Settings")),
+      courses.length ? h("div", { class: "grid" }, ...cards)
+        : h("a", { class: "drop big", href: "#/new" }, h("b", {}, "Start with a zip of your course materials"), h("span", {}, "Slides, lecture notes, homework, solutions, study guides, formula sheets, past exams. Everything stays in this browser.")),
+      h("section", { class: "how" },
+        h("h2", {}, "How it works"),
+        h("ol", { class: "steps-how" },
+          h("li", {}, h("b", {}, "Inventory. "), "Claude reads every file, estimates each topic's exam weight, checks the posted solutions, and lists what's not on the formula sheet."),
+          h("li", {}, h("b", {}, "Plan. "), "A day-by-day schedule to the exam: high-weight topics first, every topic revisited on two later days, mixed practice from the midpoint on, a timed practice exam on the last day."),
+          h("li", {}, h("b", {}, "Practice. "), "Each new topic goes worked → faded → solo. You write on a handwriting pad, type only the final numbers, and diagrams are on by default."),
+          h("li", {}, h("b", {}, "Feedback. "), "\"Stuck?\" gets one nudge, never the answer. \"Grade my work\" reads your pad and grades the setup, not just the number. Every miss lands in an error log until a clean retest clears it.")),
+        h("p", { class: "hint" }, "Your files and progress live only in this browser. Use Export backup to move a course to another device.")));
+  }
+
+  // ---------- new course ----------
+  function setupFields(s = {}) {
+    const f = (key, label, attrs = {}) => h("label", { class: "field" }, h("span", {}, label), h(attrs.tag || "input", { name: key, value: s[key] || "", ...attrs, tag: null }));
+    const lv = h("select", { name: "level" }, ...["", "Starting from near zero", "Seen it once, shaky", "Comfortable, need exam speed"].map(v => h("option", { value: v, selected: s.level === v }, v || "Choose…")));
+    const notes = h("textarea", { name: "notes", placeholder: "Anything else: what the professor emphasized, topics you know you're weak on…" });
+    notes.value = s.notes || "";
+    return h("div", { class: "formgrid" },
+      f("exam", "Exam", { placeholder: "e.g. Exam 2, Final" }),
+      f("date", "Exam date", { type: "date" }),
+      f("hours", "Hours you can study per day", { type: "number", min: 1, max: 14, step: 0.5 }),
+      h("label", { class: "field" }, h("span", {}, "Where you're starting"), lv),
+      f("format", "Format, if known", { placeholder: "e.g. 4 calculation problems, 75 min" }),
+      f("aids", "Allowed aids, if known", { placeholder: "e.g. provided formula sheet, calculator" }),
+      h("label", { class: "field wide" }, h("span", {}, "Notes"), notes));
+  }
+  const readForm = el => Object.fromEntries([...el.querySelectorAll("[name]")].map(i => [i.name, i.value.trim()]));
+
+  async function newCourse() {
+    let files = [];
+    const name = h("input", { placeholder: "e.g. EML 3234 Materials Science", "aria-label": "Course name", required: true });
+    const fields = setupFields();
+    const list = h("div");
+    const status = h("p", { class: "hint" });
+    const drop = h("label", { class: "drop", tabindex: 0 },
+      h("b", {}, "Drop a .zip of your course materials here"),
+      h("span", {}, "or click to choose. Loose PDFs, slides and images work too."),
+      h("input", { type: "file", multiple: true, accept: ".zip,.pdf,.pptx,.docx,.png,.jpg,.jpeg,.webp,.gif,.txt,.md,.tex", style: "display:none", onchange: e => add(e.target.files) }));
+    const add = async fl => {
+      if (!fl?.length) return;
+      status.textContent = "Unpacking…";
+      try {
+        files = files.concat(await Ingest.ingest(fl, m => (status.textContent = m)));
+        Ingest.autoSelect(files, (await DB.setting("budget")) || DEFAULT_BUDGET);
+        status.textContent = `${files.length} file${files.length === 1 ? "" : "s"} found.`;
+        list.replaceChildren(await materialsTable(files));
+      } catch (e) { status.textContent = "Couldn't read that: " + e.message; }
+    };
+    ["dragover", "dragenter"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+    ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, () => drop.classList.remove("over")));
+    drop.addEventListener("drop", e => { e.preventDefault(); add(e.dataTransfer.files); });
+
+    const create = async read => {
+      if (!name.value.trim()) { name.focus(); toast("Give the course a name."); return; }
+      if (!files.length) { toast("Add your course materials first."); return; }
+      const course = { id: DB.uid("c"), name: name.value.trim(), created: Date.now(), setup: readForm(fields) };
+      await DB.put("courses", course);
+      await DB.putMany("files", files.map(f => ({ ...f, id: DB.uid("f"), courseId: course.id })));
+      location.hash = `#/course/${course.id}/plan${read ? "?read=1" : ""}`;
+    };
+    app.replaceChildren(
+      h("a", { class: "back", href: "#/" }, "← All courses"),
+      h("h1", {}, "New course"),
+      h("div", { class: "card stack" }, h("label", { class: "field" }, h("span", {}, "Course name"), name), fields),
+      h("div", { class: "card stack" }, h("h2", {}, "Course materials"), drop, status, list),
+      h("div", { class: "row" },
+        h("button", { class: "go", onclick: () => create(true) }, "Create and read with Claude"),
+        h("button", { class: "ghost", onclick: () => create(false) }, "Create, read later")));
+  }
+
+  // Material list with role + include controls. Mutates the file records in place.
+  async function materialsTable(files, onChange) {
+    const budget = (await DB.setting("budget")) || DEFAULT_BUDGET;
+    const meter = h("div", { class: "meter" }, h("span"));
+    const sum = h("span", { class: "hint" });
+    const upd = () => {
+      const used = files.filter(f => f.selected).reduce((a, f) => a + f.tokens, 0);
+      meter.firstChild.style.width = Math.min(100, (100 * used) / budget) + "%";
+      meter.classList.toggle("over", used > budget);
+      sum.textContent = `${files.filter(f => f.selected).length} of ${files.length} files included · ≈${Math.round(used / 1000)}k of ${Math.round(budget / 1000)}k tokens${used > budget ? ". Over budget: untick slides you've covered, or raise the budget in Settings." : ""}`;
+      onChange?.();
+    };
+    const rows = [...files].sort((a, b) => Ingest.PRIORITY.indexOf(a.role) - Ingest.PRIORITY.indexOf(b.role) || a.path.localeCompare(b.path, undefined, { numeric: true })).map(f => {
+      const cb = h("input", { type: "checkbox", checked: f.selected || null, disabled: !f.usable || null, "aria-label": `Include ${f.path}`, onchange: e => { f.selected = e.target.checked; upd(); } });
+      const role = h("select", { "aria-label": `Role of ${f.path}`, onchange: e => { f.role = e.target.value; upd(); } }, ...Object.entries(Ingest.ROLE_LABELS).map(([k, l]) => h("option", { value: k, selected: f.role === k }, l)));
+      const size = f.kind === "pdf" ? `${f.pages} pg` : f.kind === "image" ? "image" : f.text ? `${Math.round(f.text.length / 1000)}k chars` : "—";
+      return h("tr", { class: f.usable ? "" : "muted" }, h("td", {}, cb), h("td", { class: "path" }, f.path, f.error ? h("span", { class: "err" }, " " + f.error) : !f.usable ? h("span", { class: "hint" }, " (can't be read)") : null), h("td", {}, role), h("td", { class: "num" }, size), h("td", { class: "num" }, f.tokens ? `≈${Math.round(f.tokens / 100) / 10}k` : ""));
+    });
+    upd();
+    return h("div", { class: "stack" }, meter, sum,
+      h("div", { class: "tablewrap" }, h("table", { class: "files" }, h("thead", {}, h("tr", {}, h("th", {}, "Use"), h("th", {}, "File"), h("th", {}, "What it is"), h("th", {}, "Size"), h("th", {}, "Tokens"))), h("tbody", {}, ...rows))));
+  }
+
+  // ---------- course ----------
+  async function course(id, tab, query) {
+    const c = await DB.get("courses", id);
+    if (!c) { location.hash = "#/"; return; }
+    c.touched = Date.now(); DB.put("courses", c);
+    const files = await DB.byCourse("files", id);
+    if (files.length && !files.some(f => f.selected)) Ingest.autoSelect(files, (await DB.setting("budget")) || DEFAULT_BUDGET);
+    ctx.files = files;
+    const t = (k, label) => h("a", { class: "tab", role: "tab", "aria-selected": String(tab === k), href: `#/course/${id}/${k}` }, label);
+    const body = h("div");
+    app.replaceChildren(
+      h("a", { class: "back", href: "#/" }, "← All courses"),
+      h("div", { class: "row" }, h("h1", {}, c.name), h("span", { class: "spacer" }),
+        h("button", { class: "ghost sm", onclick: () => exportCourse(id) }, "Export backup"),
+        h("button", { class: "ghost sm danger", onclick: async () => { if (confirm(`Delete "${c.name}", its files and all your work? Export a backup first if you might want it.`)) { await DB.deleteCourse(id); location.hash = "#/"; } } }, "Delete course")),
+      h("nav", { class: "tabs" }, t("plan", "Plan"), t("practice", "Practice"), t("materials", "Materials")),
+      body);
+    if (tab === "practice") { sheet = new Sheet(body, c, ctx); await sheet.render(); }
+    else if (tab === "materials") body.append(await materialsView(c, files));
+    else { body.append(planView(c, files)); if (query.get("read") === "1") { history.replaceState(null, "", `#/course/${id}/plan`); readCourse(c, files); } }
+  }
+
+  async function readCourse(c, files) {
+    if (!(await needKey())) return;
+    const chosen = files.filter(f => f.selected && f.usable);
+    if (!chosen.length) { toast("No files are included. Tick some in Materials."); return; }
+    const plan = await busy(`Claude is reading ${chosen.length} file${chosen.length > 1 ? "s" : ""}: building the topic map, checking the posted solutions, planning your days…`, s => Claude.readCourse(c, chosen, s));
+    if (!plan) return;
+    c.plan = plan;
+    for (const k of ["date", "format", "aids"]) if (!c.setup[k] && plan.facts?.[k] && (k !== "date" || /^\d{4}-\d{2}-\d{2}$/.test(plan.facts.date))) c.setup[k] = plan.facts[k];
+    await DB.put("courses", c);
+    route();
+  }
+
+  function planView(c, files) {
+    const p = c.plan;
+    const wrap = h("section", { class: "stack" });
+    const facts = setupFields(c.setup);
+    wrap.append(h("details", { class: "card", open: !p || null }, h("summary", {}, h("b", {}, "Exam facts")),
+      facts, h("div", { class: "row" }, h("button", { class: "ghost", onclick: async () => { c.setup = readForm(facts); await DB.put("courses", c); toast("Saved."); } }, "Save facts"))));
+    if (!p) {
+      wrap.append(h("div", { class: "card stack" }, h("h2", {}, "Claude hasn't read this course yet"),
+        h("p", {}, "It reads every included file (check the list in Materials), fills in what it can of the exam facts, weights the topics, and lays out your days."),
+        h("div", { class: "row" }, h("button", { class: "go", onclick: () => readCourse(c, files) }, "Read the course with Claude"))));
+      return wrap;
+    }
+    const f = p.facts || {};
+    const factLine = [f.examName, f.date, f.length, f.format, f.pointSplit && `split: ${f.pointSplit}`, f.aids && `aids: ${f.aids}`].filter(Boolean).join(" · ");
+    if (factLine) wrap.append(h("p", { class: "intro" }, factLine));
+
+    // topic map
+    const topics = [...(p.topics || [])].sort((a, b) => b.weight - a.weight);
+    const max = Math.max(...topics.map(t => t.weight), 1);
+    const picks = new Set();
+    const genBtn = h("button", { class: "go", disabled: true }, "Generate set");
+    const topicRows = topics.map(t => {
+      const cb = h("input", { type: "checkbox", "aria-label": `Select ${t.name}`, onchange: e => { e.target.checked ? picks.add(t.id) : picks.delete(t.id); genBtn.disabled = !picks.size; } });
+      return h("label", { class: "topic" }, cb,
+        h("div", { class: "tname" }, h("b", {}, t.name), t.summary ? h("span", { class: "hint" }, t.summary) : null, t.basis ? h("span", { class: "basis" }, `Weight inferred from: ${t.basis}`) : null),
+        h("div", { class: "wbar" }, h("span", { style: `width:${(100 * t.weight) / max}%` })), h("span", { class: "num" }, `${Math.round(t.weight)}%`));
+    });
+    const mode = h("select", { "aria-label": "Kind of set" }, h("option", { value: "learn" }, "New topic: worked → faded → solo"), h("option", { value: "mixed" }, "Mixed set at exam difficulty"), h("option", { value: "exam" }, "Timed practice exam"));
+    const extra = h("input", { placeholder: "Optional: e.g. more on reading the phase diagram", "aria-label": "Extra request" });
+    genBtn.onclick = () => generate(c, files, [...picks], mode.value, extra.value.trim());
+    wrap.append(h("div", { class: "card stack" }, h("h2", {}, "Topic map"),
+      h("p", { class: "hint" }, "Weights are Claude's estimate of exam points, inferred from the files. Tick topics to make a set."),
+      h("div", { class: "topics" }, ...topicRows),
+      h("div", { class: "row" }, mode, extra, genBtn)));
+
+    // schedule
+    if (p.schedule?.length) wrap.append(h("div", { class: "card stack" }, h("h2", {}, "Day-by-day plan"),
+      h("div", { class: "tablewrap" }, h("table", { class: "sched" }, h("thead", {}, h("tr", {}, h("th", {}, "Day"), h("th", {}, "Focus"), h("th", {}, "Do"), h("th", {}, "Hrs"))),
+        h("tbody", {}, ...p.schedule.map(d => h("tr", {}, h("td", { class: "num" }, d.date || `Day ${d.day}`), h("td", {}, (d.focus || []).map(id => topics.find(t => t.id === id)?.name || id).join(", ")), h("td", {}, h("ul", {}, ...(d.tasks || []).map(x => h("li", {}, x)))), h("td", { class: "num" }, d.hours ?? "")))))),
+      p.cuts ? h("p", { class: "note" }, `If it doesn't all fit: ${p.cuts}`) : null));
+
+    const list = (title, arr, cls) => arr?.length ? h("div", { class: `card ${cls || ""}` }, h("h2", {}, title), h("ul", {}, ...arr.map(x => h("li", {}, x)))) : null;
+    wrap.append(...[list("Traps in this material", p.traps), list("Not on the formula sheet", p.notOnSheet), list("Posted solutions that look wrong", p.keyIssues, "warn"), list("Missing material that would help", p.missing)].filter(Boolean));
+    wrap.append(h("div", { class: "row" }, h("button", { class: "ghost", onclick: () => { if (confirm("Re-read the course? This replaces the plan (your sets and work stay).")) readCourse(c, files); } }, "Re-read the course")));
+    return wrap;
+  }
+
+  async function generate(c, files, topicIds, mode, extra) {
+    if (!(await needKey())) return;
+    const budget = (await DB.setting("budget")) || DEFAULT_BUDGET;
+    const paths = new Set((c.plan.topics || []).filter(t => topicIds.includes(t.id)).flatMap(t => t.files || []));
+    const pool = files.filter(f => f.usable && (paths.has(f.path) || ["formula", "guide", "exam"].includes(f.role)));
+    const use = (pool.length ? pool : files.filter(f => f.selected && f.usable)).map(f => ({ ...f }));
+    Ingest.autoSelect(use, budget);
+    const chosen = use.filter(f => f.selected);
+    const set = await busy(`Claude is writing problems from ${chosen.length} file${chosen.length === 1 ? "" : "s"}…`, s => Claude.makeSet(c, chosen, { topics: topicIds, mode, extra }, s));
+    if (!set) return;
+    const existing = await DB.byCourse("sets", c.id);
+    const rec = { ...set, id: DB.uid("s"), courseId: c.id, created: Date.now(), order: existing.length, mode, topics: topicIds };
+    await DB.put("sets", rec);
+    c.lastSet = rec.id; await DB.put("courses", c);
+    toast(`"${set.title}" is ready: ${set.problems.length} problems.`);
+    location.hash = `#/course/${c.id}/practice`;
+  }
+
+  async function materialsView(c, files) {
+    const wrap = h("section", { class: "stack" });
+    const save = h("button", { class: "go", disabled: true, onclick: async () => { await DB.putMany("files", files); save.disabled = true; toast("Saved."); } }, "Save changes");
+    const table = await materialsTable(files, () => (save.disabled = false));
+    wrap.append(h("div", { class: "card stack" }, h("h2", {}, "Course materials"),
+      h("p", { class: "hint" }, "Ticked files are what Claude reads for the plan. Fix any wrong \"What it is\" guess; it decides what gets priority when everything won't fit."),
+      table, h("div", { class: "row" }, save,
+        h("button", { class: "ghost", onclick: async () => {
+          const fl = await pickFile(".zip,.pdf,.pptx,.docx,.png,.jpg,.jpeg,.webp,.gif,.txt,.md,.tex", true);
+          if (!fl?.length) return;
+          const added = await busy("Unpacking…", () => Ingest.ingest(fl));
+          if (!added) return;
+          await DB.putMany("files", added.map(f => ({ ...f, id: DB.uid("f"), courseId: c.id, selected: f.usable })));
+          toast(`Added ${added.length} file${added.length === 1 ? "" : "s"}. Re-read the course to use them in the plan.`);
+          route();
+        } }, "Add more files"),
+        h("button", { class: "ghost", onclick: async () => {
+          const fl = await pickFile(".json");
+          if (!fl?.length) return;
+          try {
+            const set = Claude.normalizeSet(JSON.parse(await fl[0].text()));
+            if (!set.problems.length) throw new Error("no problems in it");
+            const n = (await DB.byCourse("sets", c.id)).length;
+            await DB.put("sets", { ...set, title: set.title || fl[0].name.replace(/\.json$/i, ""), id: DB.uid("s"), courseId: c.id, created: Date.now(), order: n });
+            toast("Set imported."); location.hash = `#/course/${c.id}/practice`;
+          } catch (e) { toast("That isn't a problem set file: " + e.message); }
+        } }, "Import a set file"))));
+    const est = await DB.usage();
+    if (est) wrap.append(h("p", { class: "hint" }, `This site is using ${(est.usage / 1e6).toFixed(1)} MB of browser storage.`));
+    return wrap;
+  }
+
+  // ---------- router ----------
+  async function route() {
+    sheet?.destroy(); sheet = null;
+    const [path, qs] = (location.hash.slice(1) || "/").split("?");
+    const parts = path.split("/").filter(Boolean);
+    const query = new URLSearchParams(qs || "");
+    window.scrollTo(0, 0);
+    try {
+      if (parts[0] === "new") await newCourse();
+      else if (parts[0] === "course" && parts[1]) await course(parts[1], parts[2] || "plan", query);
+      else await library();
+    } catch (e) { console.error(e); app.replaceChildren(h("div", { class: "card" }, h("h2", {}, "Something broke"), h("p", {}, e.message), h("a", { href: "#/" }, "Back to courses"))); }
+  }
+  window.addEventListener("unhandledrejection", e => toast(`Something went wrong: ${e.reason?.message || e.reason}`, 9000));
+  window.addEventListener("hashchange", route);
+  route();
+})();
