@@ -6,8 +6,8 @@
 (function () {
   const API = "https://api.anthropic.com/v1/messages";
   const MODELS = [
-    { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5 (balanced, default)" },
-    { id: "claude-opus-5-5", label: "Claude Opus 5.5 (strongest, costs more)" },
+    { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6 (balanced, default)" },
+    { id: "claude-opus-5-6", label: "Claude Opus 5.6 (strongest, costs more)" },
     { id: "claude-haiku-5-5", label: "Claude Haiku 5.5 (fastest, cheapest)" },
   ];
 
@@ -158,6 +158,7 @@ For a "diagram" problem, give targets [{key,label,x,y,r}] in the figure's own co
   //   "claude": inside Claude (artifact), via the page's built-in access. No key; usage
   //             comes from the viewer's own Claude plan. Text + a few images per call.
   //   "api":    anywhere else, with the viewer's own Anthropic API key.
+  const THINKING_ROOM = 16000;
   const IN_CLAUDE = !!window.claude;
   let samplerP = null;
   const sampler = () => (samplerP ||= IN_CLAUDE ? window.claude.use("sample").catch(() => null) : Promise.resolve(null));
@@ -170,7 +171,11 @@ For a "diagram" problem, give targets [{key,label,x,y,r}] in the figure's own co
   }
 
   async function settings() {
-    return { key: await DB.setting("apiKey"), model: (await DB.setting("model")) || MODELS[0].id };
+    const saved = (await DB.setting("model")) || "";
+    // a model saved from an older version of this list moves to the current one in its line
+    const line = saved.split("-")[1];
+    const model = MODELS.find(m => m.id === saved) || MODELS.find(m => line && m.id.split("-")[1] === line) || MODELS[0];
+    return { key: await DB.setting("apiKey"), model: model.id };
   }
 
   async function call(req) {
@@ -184,8 +189,12 @@ For a "diagram" problem, give targets [{key,label,x,y,r}] in the figure's own co
   async function callApi({ system, content, tool, max_tokens = 8000, signal }) {
     const { key, model } = await settings();
     content = content.map(b => (b.type === "document" || b.type === "image") && b.source?.blob ? null : b).filter(Boolean);
-    const body = { model, max_tokens, system, messages: [{ role: "user", content }] };
-    if (tool) { body.tools = [tool]; body.tool_choice = { type: "tool", name: tool.name }; }
+    // Current models always think first and reject forced tool calls, so: ask for the tool in
+    // the prompt, leave room for thinking (it counts toward max_tokens), and stream, because
+    // a long set can outlast the browser's wait for a first byte.
+    if (tool) content = [...content, { type: "text", text: `Return the result by calling the ${tool.name} tool exactly once. Don't answer in plain text.` }];
+    const body = { model, max_tokens: max_tokens + THINKING_ROOM, system, stream: true, messages: [{ role: "user", content }] };
+    if (tool) { body.tools = [tool]; body.tool_choice = { type: "auto" }; }
     let r;
     try {
       r = await fetch(API, {
@@ -200,8 +209,8 @@ For a "diagram" problem, give targets [{key,label,x,y,r}] in the figure's own co
       if (e.name === "AbortError") throw e;
       throw new Error("Couldn't reach the Anthropic API. Check your connection.");
     }
-    const data = await r.json().catch(() => ({}));
     if (!r.ok) {
+      const data = await r.json().catch(() => ({}));
       const msg = data?.error?.message || r.statusText;
       if (r.status === 401) throw new Error("The API key was rejected. Check it in Settings.");
       if (r.status === 413 || /too long|too large|prompt is too long/i.test(msg)) throw new Error("Too much material for one request. Untick some files (start with slides) and try again.");
@@ -209,13 +218,37 @@ For a "diagram" problem, give targets [{key,label,x,y,r}] in the figure's own co
       if (r.status === 529 || r.status === 503) throw new Error("The API is overloaded right now. Retry in a minute.");
       throw new Error(`API error ${r.status}: ${msg}`);
     }
-    if (data.stop_reason === "max_tokens") throw new Error("The response was cut off. Ask for fewer problems at a time.");
-    if (tool) {
-      const use = (data.content || []).find(b => b.type === "tool_use");
-      if (!use) throw new Error("Claude didn't return structured output. Try again.");
-      return use.input;
+    const { blocks, stop } = await readStream(r);
+    if (stop === "max_tokens") throw new Error("The response was cut off. Ask for fewer problems at a time.");
+    if (stop === "refusal") throw new Error(SAMPLE_ERRORS.refused);
+    const text = blocks.filter(b => b.type === "text").map(b => b.text).join("\n").trim();
+    if (!tool) { if (!text) throw new Error(SAMPLE_ERRORS.empty_completion); return text; }
+    const use = blocks.find(b => b.type === "tool_use" && b.name === tool.name);
+    const raw = use ? use.json : text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1); // JSON written as text still counts
+    try { return JSON.parse(raw); } catch (e) { throw new Error(SAMPLE_ERRORS.invalid_json); }
+  }
+
+  // Server-sent events → content blocks. Thinking blocks are skipped.
+  async function readStream(r) {
+    const blocks = [], reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = "", stop = null;
+    const onEvent = ev => {
+      if (ev.type === "content_block_start") blocks[ev.index] = { type: ev.content_block.type, name: ev.content_block.name, text: ev.content_block.text || "", json: "" };
+      else if (ev.type === "content_block_delta") {
+        if (ev.delta.type === "text_delta") blocks[ev.index].text += ev.delta.text;
+        else if (ev.delta.type === "input_json_delta") blocks[ev.index].json += ev.delta.partial_json;
+      } else if (ev.type === "message_delta") stop = ev.delta.stop_reason || stop;
+      else if (ev.type === "error") throw new Error(`The API stopped partway: ${ev.error?.message || "unknown error"}. Try again.`);
+    };
+    for (;;) {
+      const { done, value } = await reader.read();
+      buf += done ? dec.decode() + "\n" : dec.decode(value, { stream: true });
+      const lines = buf.split("\n"); buf = lines.pop();
+      for (const ln of lines) if (ln.startsWith("data:")) onEvent(JSON.parse(ln.slice(5)));
+      if (done) break;
     }
-    return (data.content || []).filter(b => b.type === "text").map(b => b.text).join("\n").trim();
+    if (!stop) throw new Error("The connection dropped before Claude finished. Try again.");
+    return { blocks: blocks.filter(Boolean), stop };
   }
 
   const SAMPLE_ERRORS = {
@@ -241,7 +274,7 @@ For a "diagram" problem, give targets [{key,label,x,y,r}] in the figure's own co
       if (b.type === "text") text += b.text + "\n\n";
       else if (b.type === "image") {
         if (images.length >= maxImg) { dropped++; continue; }
-        const blob = b.source.blob || await (await fetch(`data:${b.source.media_type};base64,${b.source.data}`)).blob();
+        const blob = b.source.blob || DB.blobFrom(`data:${b.source.media_type};base64,${b.source.data}`);
         images.push(blob);
         text += `[Image ${images.length}${b.caption ? `: ${b.caption}` : ""}]\n\n`;
       }
@@ -269,7 +302,7 @@ For a "diagram" problem, give targets [{key,label,x,y,r}] in the figure's own co
   const b64 = blob => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(",")[1]); fr.onerror = rej; fr.readAsDataURL(blob); });
   const pageBlob = async (f, page) => {
     const img = await Figures.cropImage({ file: f.path, page, crop: [0, 0, 1, 1] });
-    return (await fetch(img.url)).blob();
+    return DB.blobFrom(img.url);
   };
 
   // Course files → content blocks.

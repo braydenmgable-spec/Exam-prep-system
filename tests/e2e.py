@@ -23,7 +23,14 @@ calls = []
 
 def fake_api(route):
     body = json.loads(route.request.post_data)
-    tool = (body.get("tool_choice") or {}).get("name")
+    # enforce what the real API enforces on current models
+    choice = (body.get("tool_choice") or {"type": "auto"})["type"]
+    if choice not in ("auto", "none") or any(k in body for k in ("temperature", "top_p", "top_k")):
+        route.fulfill(status=400, content_type="application/json", headers={"access-control-allow-origin": "*"},
+                      body=json.dumps({"type": "error", "error": {"message": "forced tool use / sampling parameters are not supported"}}))
+        return
+    assert body["stream"] and body["max_tokens"] >= 16000, "stream, and leave room for thinking"
+    tool = body["tools"][0]["name"] if body.get("tools") else None
     calls.append(tool or "text")
     assert route.request.headers.get("x-api-key") == "sk-ant-test"
     out = {"save_course_plan": PLAN, "save_problem_set": SET,
@@ -33,10 +40,19 @@ def fake_api(route):
     if tool == "save_figure_fixes":
         imgs = sum(1 for b in body["messages"][0]["content"] if b.get("type") == "image")
         assert imgs == 4, f"review should get one PNG per figure, got {imgs}"
-    content = [{"type": "tool_use", "id": "t", "name": tool, "input": out}] if tool else [{"type": "text", "text": "What does Q equal at t = 0? Start there."}]
-    route.fulfill(status=200, content_type="application/json",
-                  headers={"access-control-allow-origin": "*"},
-                  body=json.dumps({"content": content, "stop_reason": "tool_use" if tool else "end_turn"}))
+    evs = [{"type": "message_start", "message": {}},
+           {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}},
+           {"type": "content_block_stop", "index": 0}]
+    if tool:
+        j = json.dumps(out)
+        evs.append({"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "t", "name": tool, "input": {}}})
+        evs += [{"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": j[i:i + 500]}} for i in range(0, len(j), 500)]
+    else:
+        evs.append({"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}})
+        evs.append({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "What does Q equal at t = 0? Start there."}})
+    evs.append({"type": "message_delta", "delta": {"stop_reason": "tool_use" if tool else "end_turn"}})
+    route.fulfill(status=200, content_type="text/event-stream", headers={"access-control-allow-origin": "*"},
+                  body="".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in evs))
 
 
 # A stand-in for Claude's page access (window.claude.use("sample") / "downloads"), so the

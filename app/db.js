@@ -69,6 +69,12 @@
 
   const DB = {
     get: via("get"), all: via("all"), byCourse: via("byCourse"), put: via("put"), putMany: via("putMany"), del: via("del"),
+    // data: URL → Blob without fetch(), which a strict page policy can block
+    blobFrom(u) {
+      const i = u.indexOf(","), bin = atob(u.slice(i + 1)), out = new Uint8Array(bin.length);
+      for (let k = 0; k < bin.length; k++) out[k] = bin.charCodeAt(k);
+      return new Blob([out], { type: (/^data:([^;,]*)/.exec(u) || [])[1] || "" });
+    },
     isVolatile: async () => { await ready; return volatile; },
 
     async setting(k, v) {
@@ -108,7 +114,7 @@
       if (!data || data.app !== "exam-prep-system" || !data.course) throw new Error("That file isn't an Exam Prep backup.");
       const existing = await DB.get("courses", data.course.id);
       if (existing) throw new Error(`"${existing.name}" is already in your library. Delete it first to restore this backup.`);
-      const unb64 = async u => (u ? (await fetch(u)).blob() : null);
+      const unb64 = async u => (u ? DB.blobFrom(u) : null);
       const files = await Promise.all((data.files || []).map(async f => ({ ...f, blob: await unb64(f.blob) })));
       await DB.put("courses", data.course);
       if (files.length) await DB.putMany("files", files);
