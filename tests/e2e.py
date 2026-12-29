@@ -18,6 +18,8 @@ CLAUDE = "--claude" in sys.argv   # run as the in-Claude artifact, with a fake w
 
 PLAN = json.loads((FIX / "mock-plan.json").read_text())
 SET = json.loads((FIX / "mock-set.json").read_text())
+WARM = json.loads((FIX / "mock-warmup.json").read_text())
+DEBRIEF = {"changes": [{"change": "Practice under time", "because": "ran out on Q4"}], "calibration": "Rated decay 5/5, lost 12 there."}
 calls = []
 
 
@@ -33,7 +35,7 @@ def fake_api(route):
     tool = body["tools"][0]["name"] if body.get("tools") else None
     calls.append(tool or "text")
     assert route.request.headers.get("x-api-key") == "sk-ant-test"
-    out = {"save_course_plan": PLAN, "save_problem_set": SET,
+    out = {"save_course_plan": PLAN, "save_problem_set": WARM if "COLD WARM-UP" in route.request.post_data else SET, "save_debrief": DEBRIEF,
            "save_grade": {"score": 0.5, "feedback": "Setup right, slip on line 2: you multiplied by 3 instead of dividing.", "errType": "algebra", "cleared": False},
            "save_corrections": {"corrections": []},
            "save_figure_fixes": {"fixes": [{"id": "p3", "problem": "test fix", "figure": dict(SET["problems"][2]["figure"], alt="fixed in review")}]}}.get(tool)
@@ -59,13 +61,14 @@ def fake_api(route):
 # artifact path runs without Claude. It answers by which JSON result the prompt asks for.
 FAKE_CLAUDE = """
 (() => {
-  const PLAN = %s, SET = %s;
+  const PLAN = %s, SET = %s, WARM = %s, DEBRIEF = %s;
   window.__calls = []; window.__saved = null;
   const answer = (text) => {
     const m = /the "(\\w+)" result/.exec(text);
     const tool = m && m[1];
     if (tool === "save_course_plan") return PLAN;
-    if (tool === "save_problem_set") return SET;
+    if (tool === "save_problem_set") return text.includes("COLD WARM-UP") ? WARM : SET;
+    if (tool === "save_debrief") return DEBRIEF;
     if (tool === "save_figure_fixes") return { fixes: [{ id: "p3", figure: Object.assign({}, SET.problems[2].figure, { alt: "fixed in review" }) }] };
     if (tool === "save_grade") return { score: 0.5, feedback: "Setup right, slip on line 2: you multiplied by 3 instead of dividing.", errType: "algebra", cleared: false };
     return null;
@@ -79,7 +82,7 @@ FAKE_CLAUDE = """
   const downloads = { save: async ({ filename, data }) => { window.__saved = { filename, data }; } };
   window.claude = { use: async (n) => (n === "sample" ? sample : n === "downloads" ? downloads : null) };
 })();
-""" % (json.dumps(PLAN), json.dumps(SET))
+""" % (json.dumps(PLAN), json.dumps(SET), json.dumps(WARM), json.dumps(DEBRIEF))
 
 
 def shot(page, name):
@@ -144,6 +147,13 @@ def main():
         assert page.locator("#p-p3 svg[aria-label='fixed in review']").count() == 1, "review fix not applied"
         shot(page, "04-practice")
 
+        # worked example is hidden until a prediction is written
+        assert page.locator("#p-p1 .steps").count() == 0
+        page.fill("#p-p1 textarea", "read it off the curve"); page.click("#p-p1 >> text=Lock it in")
+        page.wait_for_selector("#p-p1 .steps")
+        page.click("#p-p1 >> text=Off, but I was confident")
+        page.wait_for_selector("#p-p1 >> text=confident miss")
+
         # pad: draw a stroke on problem 2
         pad = page.locator("#p-p2 canvas")
         pad.scroll_into_view_if_needed(); page.mouse.wheel(0, -200); page.wait_for_timeout(200)
@@ -181,6 +191,8 @@ def main():
 
         # pick
         page.click("#p-p5 >> text=25"); page.click("#p-p5 >> text=Check")
+        page.wait_for_selector("#p-p5 >> text=Rate your confidence first")
+        page.click("#p-p5 >> [aria-label='Confidence 5']"); page.click("#p-p5 >> text=Check")
         page.wait_for_selector("#p-p5 .choice.bad")
 
         # diagram: place both labels near targets
@@ -213,7 +225,9 @@ def main():
         page.click("text=Error log")
         page.wait_for_selector("h2:text('Error log')")
         n = page.locator(".entry").count()
-        assert n == 4, f"expected 4 log entries (faded miss, assisted solo, half concept, pick miss), got {n}"
+        assert n == 5, f"expected 5 log entries (prediction, faded miss, assisted solo, half concept, confident probe), got {n}"
+        assert page.locator(".etype.conf").count() == 2
+        assert page.locator("text=Too soon to count").count() == 5, "no same-day clearing"
         shot(page, "06-error-log")
 
         page.click("text=Reference")
@@ -242,6 +256,36 @@ def main():
         page.click("a.tab:text('Practice')")
         page.wait_for_selector("#p-p2 .result.ok")
         shot(page, "07-restored")
+
+        # next day: backdate everything two days, write the warm-up, solve it, see the pass counted
+        page.click("a.tab:text('Plan')")
+        page.wait_for_selector("text=Nothing is due")
+        page.wait_for_selector(".state.provisional")
+        page.evaluate("""async () => { const D = 2 * 864e5; for (const w of await DB.all('work')) {
+            for (const a of [...w.attempts, ...w.help]) a.t -= D;
+            for (const k of ['predictedAt', 'gradedAt']) if (w[k]) w[k] -= D;
+            await DB.put('work', w); } }""")
+        page.reload()
+        page.click("text=Write my warm-up")
+        page.wait_for_selector("text=Cold retest.")
+        page.fill("#p-p1 input[aria-label=x]", "42"); page.click("#p-p1 >> text=Check")
+        page.wait_for_selector("#p-p1 .result.ok")
+        page.click("text=Error log"); page.wait_for_selector("text=1 of 2 cold passes")
+        assert page.locator("text=1 of 2 cold passes").count() == 1, "the made-up ref M9 must be dropped"
+        shot(page, "09-log-next-day")
+        page.click("a.tab:text('Plan')"); page.wait_for_selector(".state.done")
+        shot(page, "10-plan-next-day")
+
+        # exam day: rate, debrief one question at a time, three changes at most
+        page.click("a.tab:text('Exam day')")
+        page.click("[aria-label='Exponential decay: 5']")
+        for a in ["nothing", "ran out on Q4", "units"]:
+            page.fill("section textarea", a); page.click("text=Next"); page.wait_for_timeout(150)
+        page.fill("[aria-label='Actual score']", "78")
+        page.click("text=What should I change next time?")
+        page.wait_for_selector("text=Practice under time")
+        shot(page, "11-exam-day")
+        page.reload(); page.wait_for_selector("text=Practice under time")
 
         page.goto(URL)
         page.wait_for_selector("a.course")

@@ -28,6 +28,9 @@ Sets are plain JSON. Claude writes them, but you can also write one by hand and 
 | `model` | concept | A full-credit answer, including the *because* |
 | `hint` | any | One nudge that gives no result (used offline when there's no API key) |
 | `points` | any | For timed sets |
+| `topic` | all | Topic id from the plan. Decides which topic a solve counts toward |
+| `probe` | any | `true` for a prerequisite question: asks for confidence first |
+| `retests[]` | warm-ups | Keys (`setId__problemId`) of the misses a clean solve counts toward clearing |
 | `solution[]` | all | Shown after a correct answer or a reveal |
 
 ## Figures

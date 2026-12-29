@@ -261,6 +261,9 @@
       kids.push(h("div", { class: "head" }, h("span", { class: `chip ${p.kind}` }, KIND_LABEL[p.kind] || p.kind), h("h2", {}, `${i + 1}. ${p.title}`), p.points ? h("span", { class: "pts" }, `${p.points} pts`) : null));
       kids.push(h("div", { class: "prompt" }, ...p.prompt.map(t => h("p", {}, t))));
 
+      if (p.retests?.length) kids.push(h("p", { class: "hint" }, "Cold retest. A clean solve here, with no help, counts toward clearing an old miss."));
+      if (p.probe) kids.push(this.confUI(w));
+
       // figure (diagram problems get tap-to-place)
       let place = null;
       if (p.figure) {
@@ -273,7 +276,10 @@
         }
       }
 
-      if (p.steps?.length) {
+      // worked examples stay hidden until he commits to a first step
+      const locked = p.kind === "worked" && !w.prediction;
+      if (p.kind === "worked") kids.push(this.predictUI(p, w));
+      if (p.steps?.length && !locked) {
         const ol = h("ol", { class: "steps" }, ...p.steps.map(s => h("li", {}, s)));
         kids.push(ol);
         if (p.kind === "worked") kids.push(h("div", { class: "row" }, h("button", { class: "ghost sm", onclick: e => { ol.hidden = !ol.hidden; e.target.textContent = ol.hidden ? "Show the steps" : "Cover the steps and redo it on the pad"; } }, "Cover the steps and redo it on the pad")));
@@ -293,7 +299,7 @@
 
       // restore: solution already earned or revealed
       if (w.attempts.some(a => a.correct || a.revealed) && p.kind !== "concept") this.showSolution(result, p, w.attempts.some(a => a.correct) ? "ok" : "bad");
-      if (p.kind === "worked" && p.solution?.length && !p.steps?.length) this.showSolution(result, p, "ok");
+      if (p.kind === "worked" && !locked && p.solution?.length && !p.steps?.length) this.showSolution(result, p, "ok");
 
       if (w.feedback) kids.push(this.feedbackBox(w));
       if (p.kind !== "worked") {
@@ -303,6 +309,39 @@
       const card = h("article", { class: "card", id: `p-${p.id}` }, ...kids);
       return card;
     }
+
+    // 1-5 confidence, asked before a probe question can be answered
+    confUI(w) {
+      const box = h("div", { class: "labels conf" }, h("span", { class: "hint" }, "Before you answer: how sure are you? (1 = guessing, 5 = certain)"),
+        ...[1, 2, 3, 4, 5].map(n => h("button", { class: "lchip", type: "button", "aria-pressed": String(w.confidence === n), "aria-label": `Confidence ${n}`, onclick: e => {
+          if (w.attempts.length) return; // no re-rating after the answer is in
+          w.confidence = n; this.saveNow(w);
+          box.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b === e.target)));
+        } }, n)));
+      return box;
+    }
+    unrated(p, w, result) {
+      if (!p.probe || w.confidence) return false;
+      result.replaceChildren(h("p", { class: "err" }, "Rate your confidence first. Being sure and wrong is the gap worth finding."));
+      return true;
+    }
+
+    predictUI(p, w) {
+      if (!w.prediction) {
+        const ta = h("textarea", { placeholder: "What's your first step, or which method would you use? A guess counts.", "aria-label": "Your prediction" });
+        const err = h("span", { class: "err" });
+        return h("div", { class: "predict stack" }, h("b", {}, "Predict first"), ta, h("div", { class: "row" }, h("button", { class: "go", onclick: () => {
+          if (ta.value.trim().length < 5) { err.textContent = "Write a guess first, even a rough one."; return; }
+          w.prediction = ta.value.trim(); this.saveNow(w).then(() => this.redrawAt(p));
+        } }, "Lock it in and show the example"), err));
+      }
+      const said = { right: "You marked your prediction as the right idea.", "unsure-wrong": "Off, and you weren't sure. Worked example first, then the faded one.", "confident-wrong": "Off, and you were confident. It's in your error log as a confident miss." };
+      return h("div", { class: "predict stack" }, h("p", {}, h("b", {}, "You predicted: "), w.prediction),
+        w.predicted ? h("p", { class: "hint" }, said[w.predicted]) : h("div", { class: "row" }, h("span", { class: "hint" }, "Compare it to the example:"),
+          ...[["Right idea", "right"], ["Off, wasn't sure", "unsure-wrong"], ["Off, but I was confident", "confident-wrong"]].map(([l, v]) =>
+            h("button", { class: "ghost sm", onclick: () => { w.predicted = v; w.predictedAt = Date.now(); this.saveNow(w).then(() => this.redrawAt(p)); } }, l))));
+    }
+    redrawAt(p) { return this.render().then(() => document.getElementById(`p-${p.id}`)?.scrollIntoView({ block: "start" })); }
 
     record(set, p, w, attempt) {
       attempt.t = Date.now();
@@ -323,6 +362,7 @@
         return h("div", { class: "field" }, h("label", {}, a.label), h("div", { class: "in" }, inp, a.unit ? h("span", { class: "unit" }, a.unit) : null));
       });
       const submit = () => {
+        if (this.unrated(p, w, result)) return;
         const answers = {}; let ok = true, blank = false;
         for (const a of p.answers) {
           const raw = inputs[a.key].value; answers[a.key] = raw;
@@ -339,7 +379,7 @@
           h("b", {}, "Not yet."), h("p", {}, "Find the line on your pad where it went wrong before you touch the numbers."),
           h("div", { class: "row" },
             h("button", { class: "ghost", onclick: () => { Object.values(inputs).forEach(i => (i.className = "")); result.replaceChildren(); } }, "Try again"),
-            h("button", { class: "ghost", onclick: () => { this.record(set, p, w, { revealed: true, correct: false }); this.showSolution(result, p, "bad", w); this.refreshLogTab(); } }, "Show solution (logs a miss)"))));
+            h("button", { class: "ghost", onclick: () => { this.record(set, p, w, { revealed: true, correct: false }); this.showSolution(result, p, "bad", w); this.refreshLogTab(); } }, p.probe ? "Show solution" : "Show solution (logs a miss)"))));
         this.refreshLogTab();
       };
       return h("div", { class: "answers" }, ...fields, h("button", { class: "go", onclick: submit }, "Check"));
@@ -350,6 +390,7 @@
       const last = w.attempts[w.attempts.length - 1];
       const opts = (p.choices || []).map(c => h("label", { class: "choice" }, h("input", { type: "radio", name, value: c.key, checked: last?.choice === c.key }), h("span", {}, c.text)));
       const submit = () => {
+        if (this.unrated(p, w, result)) return;
         const picked = opts.find(o => o.querySelector("input").checked);
         if (!picked) { result.replaceChildren(h("p", { class: "err" }, "Pick one first.")); return; }
         const choice = picked.querySelector("input").value, ok = choice === p.correct;
@@ -358,7 +399,7 @@
         this.record(set, p, w, { choice, correct: ok });
         if (ok) this.showSolution(result, p, "ok", w);
         else result.replaceChildren(h("div", { class: "result bad" }, h("b", {}, "No."), h("p", {}, "Say why that option is wrong before you pick again."),
-          h("div", { class: "row" }, h("button", { class: "ghost", onclick: () => { this.record(set, p, w, { revealed: true, correct: false }); this.showSolution(result, p, "bad", w); } }, "Show solution (logs a miss)"))));
+          h("div", { class: "row" }, h("button", { class: "ghost", onclick: () => { this.record(set, p, w, { revealed: true, correct: false }); this.showSolution(result, p, "bad", w); } }, p.probe ? "Show solution" : "Show solution (logs a miss)"))));
         this.refreshLogTab();
       };
       return h("div", { class: "choices" }, ...opts, h("div", { class: "row" }, h("button", { class: "go", onclick: submit }, "Check")));
@@ -379,6 +420,7 @@
       };
       if (last) reveal();
       return h("div", { class: "stack" }, ta, h("div", { class: "row" }, h("button", { class: "go", onclick: () => {
+        if (this.unrated(p, w, result)) return;
         if (ta.value.trim().length < 15) { result.replaceChildren(h("p", { class: "err" }, "Write a real answer first: a sentence with a because.")); return; }
         this.record(set, p, w, { text: ta.value.trim(), correct: null }); reveal();
       } }, "Submit, then show the answer")));
@@ -419,13 +461,14 @@
       });
       svg.ready.then(() => draw(null));
       const check = (result) => {
+        if (this.unrated(p, w, result)) return;
         if (targets.some(t => !placed[t.key])) { result.replaceChildren(h("p", { class: "err" }, "Place every label first: tap a label, then tap the figure.")); return; }
         const ok = targets.every(t => { const T = tp(t); return Math.hypot(placed[t.key].x - T.x, placed[t.key].y - T.y) <= T.r; });
         draw(true);
         this.record(set, p, w, { placed: { ...placed }, correct: ok });
         if (ok) this.showSolution(result, p, "ok", w);
         else result.replaceChildren(h("div", { class: "result bad" }, h("b", {}, "Some labels are off."), h("p", {}, "Red dots are wrong; dashed green circles show where they belong. Move them and check again."),
-          h("button", { class: "ghost", onclick: () => { this.record(set, p, w, { revealed: true, correct: false }); this.showSolution(result, p, "bad", w); } }, "Show solution (logs a miss)")));
+          h("button", { class: "ghost", onclick: () => { this.record(set, p, w, { revealed: true, correct: false }); this.showSolution(result, p, "bad", w); } }, p.probe ? "Show solution" : "Show solution (logs a miss)")));
         this.refreshLogTab();
       };
       return { ui: h("div", { class: "labels" }, h("span", { class: "hint" }, "Tap a label, then tap where it goes:"), ...chips), check };
@@ -470,7 +513,7 @@
       btn.disabled = true; const label = btn.textContent; btn.textContent = "Grading…";
       try {
         const g = await Claude.grade(p, w, Pad.png(w.pad));
-        Object.assign(w, { feedback: g.feedback, score: g.score, errType: g.errType === "none" ? (w.errType || null) : g.errType, cleared: !!g.cleared && !w.help.length && !w.attempts.some(a => a.revealed) });
+        Object.assign(w, { feedback: g.feedback, score: g.score, errType: g.errType === "none" ? (w.errType || null) : g.errType, gradedAt: Date.now() });
         await this.saveNow(w);
         this.render().then(() => document.getElementById(`p-${p.id}`)?.scrollIntoView({ block: "start" }));
       } catch (e) { this.ctx.toast(e.message); btn.disabled = false; btn.textContent = label; }
@@ -506,21 +549,8 @@
     }
 
     // ----- error log -----
-    entries() {
-      const out = [];
-      for (const set of this.sets) for (const p of set.problems) {
-        const w = this.work[keyOf(set.id, p.id)];
-        if (!w) continue;
-        const missed = p.kind !== "concept" && w.attempts.some(a => a.correct === false && !a.revealed);
-        const revealed = w.attempts.some(a => a.revealed);
-        const assisted = w.help.length > 0 && w.attempts.some(a => a.correct);
-        const selfLow = typeof w.selfScore === "number" && w.selfScore < 1;
-        const graded = typeof w.score === "number" && w.score < 1;
-        if (missed || revealed || assisted || selfLow || graded) out.push({ set, p, w, missed, revealed, assisted });
-      }
-      return out;
-    }
-    openCount() { return this.entries().filter(e => !e.w.cleared).length; }
+    entries() { return Progress.entries(this.sets, this.work); }
+    openCount() { return this.entries().filter(e => !e.cleared).length; }
     refreshLogTab() {
       const t = this.root.querySelectorAll(".tab")[1];
       if (t) { this.work = { ...this.work }; const n = this.openCount(); t.textContent = `Error log${n ? ` (${n})` : ""}`; }
@@ -528,26 +558,30 @@
 
     logView() {
       const es = this.entries();
-      const open = es.filter(e => !e.w.cleared);
+      const open = es.filter(e => !e.cleared), today = Progress.day(Date.now());
       const byType = {};
       open.forEach(e => { const k = e.w.errType || "untagged"; byType[k] = (byType[k] || 0) + 1; });
       const tl = (n, l) => h("div", { class: "tl" }, h("b", {}, n), h("span", {}, l));
       const sec = h("section", { class: "stack" },
         h("div", { class: "card" }, h("h2", {}, "Error log"),
-          h("p", { class: "hint" }, "Every miss, revealed solution and help-assisted solve lands here. Tag each one. It stays open until you clear it with a correct, unassisted retest."),
-          h("div", { class: "tally" }, tl(open.length, "open"), tl(es.length - open.length, "cleared"), ...Object.entries(byType).map(([k, n]) => tl(n, k)))));
+          h("p", { class: "hint" }, "Every miss, revealed solution and help-assisted solve lands here. Tag each one. A miss clears after two clean solves of fresh problems on two later days. Today's warm-up on the Plan tab writes those for you."),
+          h("div", { class: "tally" }, tl(open.length, "open"), tl(es.length - open.length, "cleared"), tl(open.filter(e => e.confident).length, "confident misses"), ...Object.entries(byType).map(([k, n]) => tl(n, k)))));
       if (!es.length) sec.append(h("p", { class: "empty" }, "Nothing logged yet."));
-      for (const e of [...open, ...es.filter(x => x.w.cleared)]) {
+      for (const e of [...open, ...es.filter(x => x.cleared)]) {
         const { set, p, w } = e;
         const tagSel = h("select", { "aria-label": "Error type", onchange: ev => { w.errType = ev.target.value || null; this.saveNow(w); this.render(); } },
           h("option", { value: "" }, "Tag error type…"), ...ERR_TYPES.map(t => h("option", { value: t, selected: w.errType === t }, t)));
-        sec.append(h("div", { class: `entry${w.cleared ? " cleared" : e.assisted && !e.missed && !e.revealed ? " assist" : ""}` },
-          h("div", { class: "row" }, h("b", {}, p.title), w.errType ? h("span", { class: "etype" }, w.errType) : null),
+        sec.append(h("div", { class: `entry${e.cleared ? " cleared" : e.assisted && !e.missed && !e.revealed ? " assist" : ""}` },
+          h("div", { class: "row" }, h("b", {}, p.title), w.errType ? h("span", { class: "etype" }, w.errType) : null, e.confident ? h("span", { class: "etype conf" }, "confident miss") : null, h("span", { class: "spacer" }), h("span", { class: "meta passes" }, e.cleared ? "Cleared" : `${e.cold.length} of 2 cold passes`)),
           h("span", { class: "meta" }, [set.title, e.missed && "missed", e.revealed && "revealed solution", e.assisted && "assisted", typeof w.selfScore === "number" && w.selfScore < 1 && `self-graded ${w.selfScore ? "half" : "no"} credit`, typeof w.score === "number" && `graded ${Math.round(w.score * 100)}%`].filter(Boolean).join(" · ")),
           w.feedback ? h("p", {}, w.feedback) : null,
           h("div", { class: "row" }, tagSel,
             h("button", { class: "ghost sm", onclick: () => { this.view = "probs"; this.setId = set.id; this.render().then(() => document.getElementById(`p-${p.id}`)?.scrollIntoView()); } }, "Go to problem"),
-            h("button", { class: "ghost sm", onclick: () => { w.cleared = !w.cleared; this.saveNow(w); this.render(); } }, w.cleared ? "Reopen" : "Retest passed: clear"))));
+            e.cleared
+              ? h("button", { class: "ghost sm", onclick: () => { w.cleared = false; w.reopenedAt = Date.now(); this.saveNow(w).then(() => this.render()); } }, "Reopen")
+              : Progress.day(e.badAt) >= today ? h("span", { class: "hint" }, "Too soon to count: retest from tomorrow.")
+              : e.cold.includes(today) ? h("span", { class: "hint" }, "Passed today. The next one counts from tomorrow.")
+              : h("button", { class: "ghost sm", onclick: () => { (w.manualPasses ||= []).push(today); this.saveNow(w).then(() => this.render()); } }, "I solved a fresh one cold today"))));
       }
       return sec;
     }

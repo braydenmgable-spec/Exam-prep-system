@@ -197,3 +197,15 @@ canvas { display: block; width: 100%; touch-action: none; cursor: crosshair; }
 }
 details.card:not([open]) { gap: 0; }
 .dangerbg { background: var(--bad); }
+
+/* method: probes, predictions, topic states, exam day */
+.predict { border-left: 3px solid var(--accent); padding: 4px 0 4px 14px; }
+.lchip[aria-pressed="true"] { min-width: 40px; }
+.state { font: 500 .7rem/1 var(--mono); padding: 4px 8px; border-radius: 999px; background: var(--accent-tint); color: var(--accent); }
+.state.done { background: var(--ok-tint); color: var(--ok); }
+.state.provisional { background: var(--warm-tint); color: var(--warm); }
+.state.reopened, .etype.conf { background: var(--bad-tint); color: var(--bad); }
+.row.tight { gap: 8px; }
+.rate { border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+.rate .grow { flex: 1 1 180px; }
+input.short { width: 90px; }

@@ -17,12 +17,13 @@ Most studying is rereading slides and feeling prepared. The research on learning
 
 - **Reads your whole course.** Drop a zip; junk files are skipped, and each file is sorted as slides, homework, solutions, past exam, study guide or formula sheet. PDFs go to Claude whole, so it sees the figures and handwritten solutions, not just the text.
 - **Builds a plan.** Topic map with estimated exam weights (and what each weight rests on), a day-by-day schedule to the exam date, the traps in your material, what's *not* on the formula sheet, and posted solutions that look wrong.
-- **Writes practice in the right order.** New topics go worked → faded → solo. Mixed sets interleave topics. Timed practice exams match the real format.
+- **Writes practice in the right order.** New topics open with a quick probe, then go worked → faded → solo, and you predict the first step before a worked example opens. Mixed sets interleave topics. Timed practice exams match the real format.
 - **Diagrams as detailed as your class's.** Problems can reuse your professor's own figures, cropped from the slides with the value you need to find covered up. Or Claude draws new ones with a figure engine that has a parts library (resistors, sources, op amps, supports, loads, springs…), data plots with labeled regions (phase diagrams, TTT curves, log axes), and sanitized SVG for anything else. Every figure is rendered and proofread by Claude before you see the set.
 - **Handwriting pad.** Stylus pressure, palm rejection once a pen is detected, eraser, undo, more space.
 - **Help that doesn't give it away.** Circle where you're stuck with the orange pen; "Stuck?" gets one nudge, never the answer, and the solve is logged as assisted.
 - **Grades the work.** "Grade my work" sends your pad to Claude, which marks the setup, names the slip, gives partial credit and tags the error type.
-- **Error log.** Every miss, reveal and assisted solve, tagged, until a clean retest clears it.
+- **Error log.** Every miss, reveal and assisted solve, tagged. Clearing one takes two clean solves of fresh problems on two later days; a daily warm-up writes them.
+- **Debrief.** After the exam, three questions and your grade turn into at most three changes that the next plan uses.
 
 | | |
 |---|---|
@@ -57,6 +58,7 @@ No framework, no build step, no backend. Plain HTML, CSS and JavaScript, deploya
 | `app/ingest.js` | Unzips in the browser, classifies files, extracts text from .pptx/.docx, estimates token cost |
 | `app/claude.js` | Talks to Claude through the page's built-in access or the Messages API; the method as instructions; every structured result is schema-checked JSON |
 | `app/sheet.js` | The practice sheet: pads, answer checking, six problem types, timer, error log |
+| `app/progress.js` | The progress rules: cold passes, provisional topics, what's due today |
 | `app/figures.js` | The diagram engine: course-figure crops (pdf.js), plots, drawings with a parts library, sanitized SVG, PNG export for the review pass |
 | `app/db.js` | IndexedDB storage and one-file backups |
 | `tests/e2e.py` | Playwright test of the full flow with the API mocked |
@@ -79,6 +81,7 @@ It needs a local server, not a double-clicked file, because browsers restrict In
 ```bash
 pip install playwright && python3 -m playwright install chromium
 python3 -m http.server 8765 &
+node tests/progress.test.js     # progress rules, no browser
 python3 tests/e2e.py            # standalone mode, API mocked
 python3 tests/e2e.py --claude   # in-Claude mode, page access mocked
 ```

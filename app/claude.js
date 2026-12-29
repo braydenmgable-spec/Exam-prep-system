@@ -22,6 +22,8 @@ Ground rules:
 - Only test what the exam provides: if there is a formula sheet, never require recall of anything not on it unless the files show students must memorize it; give every other value in the problem or on its figure.
 - Check every numeric answer by working it twice, independently, with units at every step.
 - Build in the traps real exams use: unit conversions, a formula that looks right but doesn't apply, wrong axis or scale, sign conventions, diameter where a radius belongs.
+- Measure first: teach from where the student's answers break down, not from where the syllabus starts. A confident wrong answer is the most important gap there is.
+- A same-day pass is provisional. A topic is done, and a miss is cleared, only by clean solves of fresh problems on later days.
 - Solo problems change WHICH quantity is unknown, not just the numbers.
 - Calculation solutions show three habits: line 1 converts units to one consistent system; before using a formula, check it applies; last line is a sanity check of magnitude. Non-math subjects: define the terms, answer the question actually asked, one-line check that the answer has a "because".
 - Diagram rule: every problem gets a figure unless it truly can't use one. When the exam would make the student read a value off a figure, show the figure and do NOT state that value in the text.`;
@@ -72,6 +74,8 @@ For a "diagram" problem, give targets [{key,label,x,y,r}] in the figure's own co
       choices: { type: "array", items: { type: "object", properties: { key: { type: "string" }, text: { type: "string" } } } },
       correct: { type: "string" },
       points: { type: "number" },
+      probe: { type: "boolean", description: "true for the short prerequisite questions that open a new-topic set" },
+      retests: { type: "array", items: { type: "string" }, description: "warm-up only: refs (M1, M2...) of the misses this problem retests" },
       hint: { type: "string", description: "one nudge that points at the next step without giving any result" },
       model: { type: "string", description: "concept problems: a full-credit answer, with the because" },
       solution: { type: "array", items: { type: "string" } },
@@ -103,6 +107,7 @@ For a "diagram" problem, give targets [{key,label,x,y,r}] in the figure's own co
           reference: { type: "array", description: "the exam's own formula sheet transcribed, grouped", items: { type: "object", properties: { title: { type: "string" }, lines: { type: "array", items: { type: "string" } } } } },
           notOnSheet: { type: "array", items: { type: "string" }, description: "what must be memorized because the sheet doesn't give it" },
           traps: { type: "array", items: { type: "string" } },
+          fromDebrief: { type: "array", items: { type: "string" }, description: "what this plan does differently because of an earlier exam's debrief; empty if there is none" },
           keyIssues: { type: "array", items: { type: "string" }, description: "errors found in posted solutions, with the corrected value" },
           missing: { type: "array", items: { type: "string" }, description: "materials that would raise the ceiling if the student added them" },
           cuts: { type: "string", description: "if full coverage doesn't fit the days, what to cut" },
@@ -138,16 +143,26 @@ For a "diagram" problem, give targets [{key,label,x,y,r}] in the figure's own co
         } } } },
       },
     },
+    debrief: {
+      name: "save_debrief",
+      description: "Save what to change for the next exam run.",
+      input_schema: {
+        type: "object", required: ["changes"],
+        properties: {
+          changes: { type: "array", maxItems: 3, items: { type: "object", required: ["change", "because"], properties: { change: { type: "string" }, because: { type: "string", description: "the specific thing that happened" } } } },
+          calibration: { type: "string", description: "one or two sentences: where confidence and results disagreed; empty if there is no grade yet" },
+        },
+      },
+    },
     grade: {
       name: "save_grade",
       description: "Save the grade for one attempt.",
       input_schema: {
-        type: "object", required: ["score", "feedback", "cleared"],
+        type: "object", required: ["score", "feedback"],
         properties: {
           score: { type: "number", description: "0 to 1, partial credit for correct setup with a named slip" },
           feedback: { type: "string", description: "blunt, specific, under 120 words; name the exact line that went wrong" },
           errType: { type: "string", enum: ["concept", "setup", "algebra", "units", "misread", "recall", "application", "incomplete", "none"] },
-          cleared: { type: "boolean", description: "true only for an unassisted correct solve with correct work" },
         },
       },
     },
@@ -357,7 +372,7 @@ For a "diagram" problem, give targets [{key,label,x,y,r}] in the figure's own co
   };
 
   // ---------- tasks ----------
-  async function readCourse(course, files, signal) {
+  async function readCourse(course, files, signal, debriefs = []) {
     const content = [
       ...(await fileBlocks(files)),
       { type: "text", text: `${factsText(course)}
@@ -367,19 +382,23 @@ Phase 0. Read every file completely, including figures and handwritten work.
 2. Build the topic map with an estimated exam weight for each topic from slide time, worked examples, homework, study-guide emphasis and past exams. Weights are inferences; say what each rests on.
 3. Recompute posted solutions where you can and list any that are wrong.
 4. Transcribe the exam's formula sheet if one is provided (reference), and list what is NOT on it that the student must memorize.
-5. Day-by-day plan up to the exam date: highest-weight topics first so they get the most spacing; every topic revisited on at least two later days; mixed sets from the midpoint on; the last study day is a timed practice exam plus error-log review, nothing new. About 6–7 focused hours/day at most. If coverage doesn't fit, say what to cut.
-6. List the traps you saw in the files, and what materials are missing.` },
+5. Day-by-day plan up to the exam date: highest-weight topics first so they get the most spacing; every topic revisited on at least two later days; mixed sets from the midpoint on; a short timed set (20–30 min) around the midpoint; the full timed practice exam two days before the exam; the last study day repairs what it exposed plus error-log review, nothing new. In a run of three days or less, skip the midpoint set and put the full timed exam early on the last study day. Every day after the first opens with a cold warm-up (10–15 min). About 6–7 focused hours/day at most. If coverage doesn't fit, say what to cut.
+6. List the traps you saw in the files, and what materials are missing.${debriefs.length ? `
+7. Debriefs from this student's earlier exams are below. Change this plan because of them and say how in fromDebrief.
+${debriefs.map(d => `- ${d.name}: ${d.changes.map(x => `${x.change} (because ${x.because})`).join("; ")}${d.calibration ? ` Calibration: ${d.calibration}` : ""}`).join("\n")}` : ""}` },
     ];
     return call({ system: METHOD, content, tool: TOOLS.plan, max_tokens: 12000, signal });
   }
 
   const MODES = {
-    learn: "NEW TOPIC: one fully worked example, then a faded version of the same type (key results blanked as ____), then 2 solo problems that change which quantity is unknown, then 1 concept question (self-explanation). Add a pick or diagram problem if the exam uses that format.",
+    learn: "NEW TOPIC: first 2–3 short probe questions on this topic's prerequisites (probe: true, kind pick, solo or concept, answerable in under a minute each), then one fully worked example, then a faded version of the same type (key results blanked as ____), then 2 solo problems that change which quantity is unknown, then 1 concept question (self-explanation). Add a pick or diagram problem if the exam uses that format.",
     mixed: "MIXED SET: 6–8 problems at exam difficulty, interleaved across the chosen topics so the student has to pick the method. Mostly solo, plus 1–2 concept or pick.",
+    timed: "SHORT TIMED SET: 3–4 problems at exam difficulty across the chosen topics. Set 'timed' to 20–30 and give every problem points.",
+    warmup: "COLD WARM-UP: 5–8 short problems, 10–15 minutes in total, no worked or faded problems. Provisional topics first (one fresh solo each, with its topic id), then the misses listed below. For each miss, write a FRESH problem that needs the same idea or skill that failed, with different numbers and a different unknown, never the same problem again, and put that miss's ref in retests.",
     exam: "TIMED PRACTICE EXAM: match the real exam's format, point split and length as closely as the files allow. Set 'timed' to the real exam length in minutes and give every problem points.",
   };
 
-  async function makeSet(course, files, { topics, mode, extra }, signal) {
+  async function makeSet(course, files, { topics, mode, extra, misses = [] }, signal) {
     const plan = course.plan || {};
     const topicText = (plan.topics || []).filter(t => topics.includes(t.id)).map(t => `- ${t.id}: ${t.name} (${t.weight}% est.) ${t.summary || ""}`).join("\n");
     const content = [
@@ -392,14 +411,34 @@ Write a problem set for:
 ${topicText || "(all topics)"}
 
 ${MODES[mode] || MODES.learn}
+${misses.length ? `Misses to retest:\n${misses.map((e, i) => `M${i + 1} [topic ${e.p.topic || "?"}${e.w.errType ? `, ${e.w.errType} error` : ""}${e.confident ? ", was confident" : ""}] ${e.p.title}: ${e.p.prompt.join(" ").slice(0, 500)}${e.w.feedback ? ` | grader said: ${e.w.feedback.slice(0, 250)}` : ""}`).join("\n")}` : ""}
 ${extra ? `Student's request: ${extra}` : ""}
 
 ${FIGURES}
 
-Before writing, look at how the provided files draw this topic's figures, and match that level of detail. Every problem: ids unique in the set ("p1", "p2"...), a figure unless truly impossible, a one-nudge hint that gives no result, a full solution with units at every step. Numeric answers go in answers[] with a relative tol (0.01–0.02 typical). Worked problems have steps and no answers. Concept problems have a model answer.` },
+Before writing, look at how the provided files draw this topic's figures, and match that level of detail. Every problem: ids unique in the set ("p1", "p2"...), a figure unless truly impossible, topic set to the plan's topic id, a one-nudge hint that gives no result, a full solution with units at every step. Numeric answers go in answers[] with a relative tol (0.01–0.02 typical). Worked problems have steps and no answers. Concept problems have a model answer.` },
     ];
     const set = await call({ system: METHOD, content, tool: TOOLS.set, max_tokens: 24000, signal });
+    // refs → real keys; a ref we didn't hand out is dropped
+    for (const p of set.problems || []) {
+      const keys = (Array.isArray(p.retests) ? p.retests : []).map(x => misses[+String(x).replace(/\D/g, "") - 1]?.key).filter(Boolean);
+      if (keys.length) p.retests = [...new Set(keys)]; else delete p.retests;
+    }
     return normalizeSet(set);
+  }
+
+  async function debrief(course, d, signal) {
+    const name = id => (course.plan?.topics || []).find(t => t.id === id)?.name || id;
+    const rows = o => Object.entries(o || {}).filter(([, v]) => v !== "" && v != null).map(([k, v]) => `${name(k)}: ${v}`).join("; ") || "none given";
+    return call({ system: METHOD, tool: TOOLS.debrief, max_tokens: 2000, signal, content: [{ type: "text", text: `Exam debrief for ${course.name}${course.setup?.exam ? `, ${course.setup.exam}` : ""}.
+Night-before confidence (1–5): ${rows(d.ratings)}
+Predicted score: ${d.predicted || "none"}. Actual score: ${d.score || "not back yet"}.
+Points lost by topic: ${rows(d.lost)}
+What showed up that wasn't practiced: ${d.answers?.[0] || "-"}
+Where they got stuck, ran out of time or guessed: ${d.answers?.[1] || "-"}
+What they spent time on that never appeared: ${d.answers?.[2] || "-"}
+
+Give at most three changes for the next run, each tied to something that actually happened above. Confident topics that lost points matter most. Fewer is fine; don't invent.` }] });
   }
 
   // Every figure rendered to PNG goes back to Claude, which fixes what doesn't read right.
@@ -431,7 +470,7 @@ ${FIGURES}` }];
       { type: "text", text: `Problem (${problem.kind}): ${problem.title}\n${problem.prompt.join("\n")}\n\nAnswer key: ${JSON.stringify(problem.answers || problem.correct || problem.model || "")}\nReference solution:\n${(problem.solution || []).join("\n")}\n\nStudent's typed answers: ${JSON.stringify(last.answers || last.choice || last.text || last.placed || {})}\nAttempts: ${work.attempts?.length || 0}; revealed solution: ${!!work.attempts?.some(a => a.revealed)}; help requests: ${work.help?.length || 0}${last.late ? "; submitted after time ran out" : ""}.` },
     ];
     if (padPng) { content.push({ type: "text", text: "The student's handwritten work:" }); content.push({ type: "image", source: { type: "base64", media_type: "image/png", data: padPng.split(",")[1] } }); }
-    content.push({ type: "text", text: `Grade the WORK, not just the number. A right number from wrong work isn't right; a wrong number from right work gets partial credit with the slip named. An equation written wrong counts even if the numbers were plugged in right. Missing units lose points. If the same digits appear with a moving decimal across attempts, call it answer-hunting. Tag the error type. cleared = true only for an unassisted correct solve.` });
+    content.push({ type: "text", text: `Grade the WORK, not just the number. A right number from wrong work isn't right; a wrong number from right work gets partial credit with the slip named. An equation written wrong counts even if the numbers were plugged in right. Missing units lose points. If the same digits appear with a moving decimal across attempts, call it answer-hunting. Tag the error type.` });
     return call({ system: METHOD, content, tool: TOOLS.grade, max_tokens: 1500, signal });
   }
 
@@ -455,5 +494,5 @@ ${FIGURES}` }];
     return s;
   }
 
-  window.Claude = { MODELS, IN_CLAUDE, mode, limits, readCourse, makeSet, reviewFigures, checkSet, grade, nudge, normalizeSet, call };
+  window.Claude = { MODELS, IN_CLAUDE, mode, limits, readCourse, makeSet, reviewFigures, checkSet, debrief, grade, nudge, normalizeSet, call };
 })();

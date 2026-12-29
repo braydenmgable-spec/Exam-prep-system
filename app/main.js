@@ -117,11 +117,12 @@
   }
 
   // ---------- library ----------
+  const byKey = work => Object.fromEntries(work.map(w => [w.key, w]));
   async function library() {
     const courses = (await DB.all("courses")).sort((a, b) => (b.touched || b.created) - (a.touched || a.created));
     const cards = await Promise.all(courses.map(async c => {
       const [sets, work] = await Promise.all([DB.byCourse("sets", c.id), DB.byCourse("work", c.id)]);
-      const open = work.filter(w => !w.cleared && (w.attempts.some(a => a.correct === false) || w.help.length || (typeof w.score === "number" && w.score < 1))).length;
+      const open = Progress.entries(sets, byKey(work)).filter(e => !e.cleared).length;
       const days = c.setup?.date ? Math.ceil((new Date(c.setup.date + "T09:00") - Date.now()) / 864e5) : null;
       return h("a", { class: "card course", href: `#c-${c.id}-plan` },
         h("span", { class: "eyebrow" }, c.setup?.exam || "Course"),
@@ -148,9 +149,9 @@
         h("h2", {}, "How it works"),
         h("ol", { class: "steps-how" },
           h("li", {}, h("b", {}, "Inventory. "), "Claude reads every file, estimates each topic's exam weight, checks the posted solutions, and lists what's not on the formula sheet."),
-          h("li", {}, h("b", {}, "Plan. "), "A day-by-day schedule to the exam: high-weight topics first, every topic revisited on two later days, mixed practice from the midpoint on, a timed practice exam on the last day."),
-          h("li", {}, h("b", {}, "Practice. "), "Each new topic goes worked → faded → solo. You write on a handwriting pad, type only the final numbers, and diagrams are on by default."),
-          h("li", {}, h("b", {}, "Feedback. "), "\"Stuck?\" gets one nudge, never the answer. \"Grade my work\" reads your pad and grades the setup, not just the number. Every miss lands in an error log until a clean retest clears it.")),
+          h("li", {}, h("b", {}, "Plan. "), "A day-by-day schedule to the exam: high-weight topics first, every topic revisited on two later days, mixed practice from the midpoint on, a full practice exam two days out, and the last day for fixing what it exposed."),
+          h("li", {}, h("b", {}, "Practice. "), "Each new topic opens with a quick probe to find where you actually are, then goes worked → faded → solo. You predict the first step before a worked example opens. You write on a handwriting pad, type only the final numbers, and diagrams are on by default."),
+          h("li", {}, h("b", {}, "Feedback. "), "\"Stuck?\" gets one nudge, never the answer. \"Grade my work\" reads your pad and grades the setup, not just the number. Every miss stays in an error log until you solve fresh versions cold on two different days.")),
         h("p", { class: "hint" }, "Your files and progress live only in this browser. Use Export backup to move a course to another device."))].filter(Boolean));
   }
 
@@ -252,18 +253,22 @@
       h("div", { class: "row" }, h("h1", {}, c.name), h("span", { class: "spacer" }),
         h("button", { class: "ghost sm", onclick: () => exportCourse(id) }, "Export backup"),
         h("button", { class: "ghost sm danger", onclick: async () => { if (await ask(`Delete "${c.name}", its files and all your work? Export a backup first if you might want it.`, "Delete course", true)) { await DB.deleteCourse(id); go(""); } } }, "Delete course")),
-      h("nav", { class: "tabs" }, t("plan", "Plan"), t("practice", "Practice"), t("materials", "Materials")),
+      h("nav", { class: "tabs" }, t("plan", "Plan"), t("practice", "Practice"), t("materials", "Materials"), t("exam", "Exam day")),
       body);
     if (tab === "practice") { sheet = new Sheet(body, c, ctx); await sheet.render(); }
     else if (tab === "materials") body.append(await materialsView(c, files));
-    else { body.append(planView(c, files)); if (pending.read === id) { pending.read = null; readCourse(c, files); } }
+    else if (tab === "exam") body.append(examView(c));
+    else {
+      const [sets, work] = await Promise.all([DB.byCourse("sets", id), DB.byCourse("work", id)]);
+      body.append(planView(c, files, sets, byKey(work))); if (pending.read === id) { pending.read = null; readCourse(c, files); } }
   }
 
   async function readCourse(c, files) {
     if (!(await needKey())) return;
     const chosen = files.filter(f => f.selected && f.usable);
     if (!chosen.length) { toast("No files are included. Tick some in Materials."); return; }
-    const plan = await busy(`Claude is reading ${chosen.length} file${chosen.length > 1 ? "s" : ""}: building the topic map, checking the posted solutions, planning your days…`, s => Claude.readCourse(c, chosen, s));
+    const debriefs = (await DB.all("courses")).flatMap(x => [...(x.debriefs || []), x.debrief].filter(d => d?.changes?.length).map(d => ({ ...d, name: `${x.name}${d.exam ? `, ${d.exam}` : ""}` }))).slice(-5);
+    const plan = await busy(`Claude is reading ${chosen.length} file${chosen.length > 1 ? "s" : ""}: building the topic map, checking the posted solutions, planning your days…`, s => Claude.readCourse(c, chosen, s, debriefs));
     if (!plan) return;
     c.plan = plan;
     for (const k of ["date", "format", "aids"]) if (!c.setup[k] && plan.facts?.[k] && (k !== "date" || /^\d{4}-\d{2}-\d{2}$/.test(plan.facts.date))) c.setup[k] = plan.facts[k];
@@ -271,7 +276,7 @@
     route();
   }
 
-  function planView(c, files) {
+  function planView(c, files, sets, work) {
     const p = c.plan;
     const wrap = h("section", { class: "stack" });
     const facts = setupFields(c.setup);
@@ -290,19 +295,31 @@
     // topic map
     const topics = [...(p.topics || [])].sort((a, b) => b.weight - a.weight);
     const max = Math.max(...topics.map(t => t.weight), 1);
+    const state = Progress.topics(sets, work), due = Progress.due(sets, work);
+    const LABEL = { started: "started", provisional: "provisional", done: "done", reopened: "reopened" };
     const picks = new Set();
     const genBtn = h("button", { class: "go", disabled: true }, "Generate set");
     const topicRows = topics.map(t => {
       const cb = h("input", { type: "checkbox", "aria-label": `Select ${t.name}`, onchange: e => { e.target.checked ? picks.add(t.id) : picks.delete(t.id); genBtn.disabled = !picks.size; } });
       return h("label", { class: "topic" }, cb,
-        h("div", { class: "tname" }, h("b", {}, t.name), t.summary ? h("span", { class: "hint" }, t.summary) : null, t.basis ? h("span", { class: "basis" }, `Weight inferred from: ${t.basis}`) : null),
+        h("div", { class: "tname" }, h("span", { class: "row tight" }, h("b", {}, t.name), state[t.id] ? h("span", { class: `state ${state[t.id].status}` }, LABEL[state[t.id].status]) : null), t.summary ? h("span", { class: "hint" }, t.summary) : null, t.basis ? h("span", { class: "basis" }, `Weight inferred from: ${t.basis}`) : null),
         h("div", { class: "wbar" }, h("span", { style: `width:${(100 * t.weight) / max}%` })), h("span", { class: "num" }, `${Math.round(t.weight)}%`));
     });
-    const mode = h("select", { "aria-label": "Kind of set" }, h("option", { value: "learn" }, "New topic: worked → faded → solo"), h("option", { value: "mixed" }, "Mixed set at exam difficulty"), h("option", { value: "exam" }, "Timed practice exam"));
+    const mode = h("select", { "aria-label": "Kind of set" }, h("option", { value: "learn" }, "New topic: probe → worked → faded → solo"), h("option", { value: "mixed" }, "Mixed set at exam difficulty"), h("option", { value: "timed" }, "Short timed set (20–30 min)"), h("option", { value: "exam" }, "Timed practice exam"));
     const extra = h("input", { placeholder: "Optional: e.g. more on reading the phase diagram", "aria-label": "Extra request" });
     genBtn.onclick = () => generate(c, files, [...picks], mode.value, extra.value.trim());
+    if (p.fromDebrief?.length) wrap.append(h("div", { class: "card" }, h("h2", {}, "Different this time, because of your last debrief"), h("ul", {}, ...p.fromDebrief.map(x => h("li", {}, x)))));
+    const n = due.topics.length + due.misses.length, nameOf = id => topics.find(t => t.id === id)?.name || id;
+    if (sets.length) wrap.append(h("div", { class: "card stack warm" }, h("h2", {}, "Today's warm-up"),
+      n ? h("p", {}, [due.topics.length && `Provisional topics to confirm: ${due.topics.map(nameOf).join(", ")}.`, due.misses.length && `${due.misses.length} open miss${due.misses.length > 1 ? "es" : ""} to retest.`].filter(Boolean).join(" "))
+        : h("p", { class: "hint" }, "Nothing is due. Passes and misses from today come back tomorrow, because a same-day repeat doesn't show you'll remember it."),
+      n ? h("div", { class: "row" }, h("button", { class: "go", onclick: () => {
+        const misses = [...due.misses].sort((a, b) => b.confident - a.confident || a.badAt - b.badAt).slice(0, 8 - Math.min(4, due.topics.length));
+        const ids = [...new Set([...due.topics, ...misses.map(e => e.p.topic).filter(Boolean)])];
+        generate(c, files, ids, "warmup", "", misses);
+      } }, "Write my warm-up")) : null));
     wrap.append(h("div", { class: "card stack" }, h("h2", {}, "Topic map"),
-      h("p", { class: "hint" }, "Weights are Claude's estimate of exam points, inferred from the files. Tick topics to make a set."),
+      h("p", { class: "hint" }, "Weights are Claude's estimate of exam points, inferred from the files. Tick topics to make a set. Passing a topic makes it provisional; it's done once you solve a fresh one on a later day."),
       h("div", { class: "topics" }, ...topicRows),
       h("div", { class: "row" }, mode, extra, genBtn)));
 
@@ -318,7 +335,7 @@
     return wrap;
   }
 
-  async function generate(c, files, topicIds, mode, extra) {
+  async function generate(c, files, topicIds, mode, extra, misses = []) {
     if (!(await needKey())) return;
     const budget = await budgetNow();
     const paths = new Set((c.plan.topics || []).filter(t => topicIds.includes(t.id)).flatMap(t => t.files || []));
@@ -327,7 +344,7 @@
     Ingest.autoSelect(use, budget, UNIT);
     const chosen = use.filter(f => f.selected);
     const set = await busy(`Claude is writing problems from ${chosen.length} file${chosen.length === 1 ? "" : "s"}…`, async (s, say) => {
-      const out = await Claude.makeSet(c, chosen, { topics: topicIds, mode, extra }, s);
+      const out = await Claude.makeSet(c, chosen, { topics: topicIds, mode, extra, misses }, s);
       say("Rendering every figure and having Claude proof them…");
       try { await reviewSet(out, files, s); } catch (e) { if (e.name === "AbortError") throw e; toast(`Figure check skipped: ${e.message}`); }
       return out;
@@ -337,8 +354,54 @@
     const rec = { ...set, id: DB.uid("s"), courseId: c.id, created: Date.now(), order: existing.length, mode, topics: topicIds };
     await DB.put("sets", rec);
     c.lastSet = rec.id; await DB.put("courses", c);
-    toast(`"${set.title}" is ready: ${set.problems.length} problems${set.figureFixes ? `, ${set.figureFixes} figure${set.figureFixes > 1 ? "s" : ""} fixed in review` : ""}.`);
+    toast(`"${set.title}" is ready: ${set.problems.length} problem${set.problems.length === 1 ? "" : "s"}${set.figureFixes ? `, ${set.figureFixes} figure${set.figureFixes > 1 ? "s" : ""} fixed in review` : ""}.`);
     go(`#c-${c.id}-practice`);
+  }
+
+  // Night-before ratings, then the debrief: three questions one at a time, then the grade.
+  function examView(c) {
+    const d = (c.debrief ||= { ratings: {}, lost: {}, answers: [] });
+    const topics = c.plan?.topics || [], save = () => DB.put("courses", c);
+    const wrap = h("section", { class: "stack" });
+    if (!topics.length) { wrap.append(h("p", { class: "empty" }, "Read the course on the Plan tab first.")); return wrap; }
+    const redraw = () => wrap.replaceWith(examView(c));
+    const num = (val, label, attrs, set) => h("input", { type: "number", value: val ?? "", "aria-label": label, class: "short", ...attrs, onchange: e => { set(e.target.value); save(); } });
+    wrap.append(h("div", { class: "card stack" }, h("h2", {}, "The night before"),
+      h("p", { class: "hint" }, "Rate each topic 1–5 and predict your score. You'll compare them with what happened."),
+      ...topics.map(t => h("div", { class: "row rate" }, h("span", { class: "grow" }, t.name),
+        ...[1, 2, 3, 4, 5].map(n => h("button", { class: "lchip", type: "button", "aria-label": `${t.name}: ${n}`, "aria-pressed": String(d.ratings[t.id] === n), onclick: e => {
+          d.ratings[t.id] = n; save(); [...e.target.parentNode.querySelectorAll("button")].forEach(b => b.setAttribute("aria-pressed", String(b === e.target)));
+        } }, n)))),
+      h("label", { class: "row" }, "Predicted score (%)", num(d.predicted, "Predicted score", { min: 0, max: 100 }, v => (d.predicted = v)))));
+
+    const QS = ["What showed up that you didn't practice?", "Where did you get stuck, run out of time, or guess?", "What did you spend time on that never appeared?"];
+    const i = d.answers.length, box = h("div", { class: "card stack" }, h("h2", {}, "After the exam: 10-minute debrief"));
+    d.answers.forEach((a, k) => box.append(h("div", {}, h("p", { class: "hint" }, QS[k]), h("p", {}, a))));
+    if (i < QS.length) {
+      const ta = h("textarea", { "aria-label": QS[i], placeholder: "\"Nothing\" is a fine answer." });
+      box.append(h("p", { class: "hint" }, `Do this within a day, while you still remember it. Question ${i + 1} of 3.`), h("b", {}, QS[i]), ta,
+        h("div", { class: "row" }, h("button", { class: "go", onclick: () => { if (!ta.value.trim()) { ta.focus(); return; } d.answers.push(ta.value.trim()); save(); redraw(); } }, "Next")));
+    } else {
+      box.append(h("b", {}, "When the grade comes back"), h("label", { class: "row" }, "Score (%)", num(d.score, "Actual score", { min: 0, max: 100 }, v => (d.score = v))),
+        h("p", { class: "hint" }, "Points lost on each topic, if you can tell:"),
+        ...topics.map(t => h("label", { class: "row rate" }, h("span", { class: "grow" }, t.name, d.ratings[t.id] ? h("span", { class: "hint" }, ` · you rated it ${d.ratings[t.id]}/5`) : null), num(d.lost[t.id], `Points lost on ${t.name}`, { min: 0 }, v => (d.lost[t.id] = v)))),
+        h("div", { class: "row" },
+          h("button", { class: "go", onclick: async () => {
+            if (!(await needKey())) return;
+            const r = await busy("Working out what to change next time…", s => Claude.debrief(c, d, s));
+            if (!r) return;
+            Object.assign(d, { changes: (r.changes || []).slice(0, 3), calibration: r.calibration || "", exam: c.setup?.exam || "" }); await save(); redraw();
+          } }, d.changes ? "Redo with the new numbers" : "What should I change next time?"),
+          h("button", { class: "ghost", onclick: () => { d.answers.pop(); save(); redraw(); } }, "Edit last answer")));
+      if (d.changes) box.append(h("div", { class: "fb" }, h("b", {}, "For the next exam"), d.calibration ? h("p", {}, d.calibration) : null, h("ul", {}, ...d.changes.map(x => h("li", {}, x.change, h("span", { class: "hint" }, ` Because: ${x.because}`))))),
+        h("p", { class: "hint" }, "The next plan you make in this browser, for any course, will use these."),
+        h("div", { class: "row" }, h("button", { class: "ghost", onclick: async () => {
+          if (!(await ask("File this debrief and clear the exam name and date, so this course is ready for its next exam? Your sets and error log stay.", "Start the next exam"))) return;
+          (c.debriefs ||= []).push(d); delete c.debrief; Object.assign(c.setup, { exam: "", date: "" }); await save(); toast("Set the new exam's facts, then re-read the course."); go(`#c-${c.id}-plan`);
+        } }, "Start the next exam")));
+    }
+    wrap.append(box);
+    return wrap;
   }
 
   // Render each figure to PNG and let Claude fix what's clipped, wrong or too thin.
@@ -401,7 +464,7 @@
   async function route() {
     sheet?.destroy(); sheet = null;
     const hash = location.hash.slice(1);
-    const m = /^c-([a-z0-9]+)-(plan|practice|materials)$/.exec(hash);
+    const m = /^c-([a-z0-9]+)-(plan|practice|materials|exam)$/.exec(hash);
     window.scrollTo(0, 0);
     try {
       if (hash === "new") await newCourse();

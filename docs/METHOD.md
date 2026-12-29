@@ -16,13 +16,14 @@ A topic you can explain but can't execute counts as unlearned.
 
 | Practice | What the app does |
 |---|---|
-| **Worked → faded → solo** | A "New topic" set gives one fully worked example, the same type with key steps blanked, then solo problems that change *which* quantity is unknown. |
-| **Gate check** | A topic counts as passed only on a fresh solo problem solved alone. Solves after a nudge or a revealed solution are logged as assisted. |
-| **Retrieval practice** | Sessions start with a cold quiz on earlier material and open error-log items. |
+| **Measure first** | A "New topic" set opens with 2–3 questions on prerequisites, each with a 1–5 confidence rating. A confident wrong answer is flagged in the error log; an unsure one just shows where to start. |
+| **Worked → faded → solo** | Then one fully worked example, hidden until you write down your first step, then the same type with key steps blanked, then solo problems that change *which* quantity is unknown. |
+| **Gate check** | A topic counts as passed only on a fresh solo problem solved alone. Solves after a nudge or a revealed solution are logged as assisted. A same-day pass is **provisional**: the topic is done only after a clean solve on a later day, and a miss there reopens it. |
+| **Retrieval practice** | "Today's warm-up" writes fresh problems for provisional topics first, then open misses. |
 | **Spacing** | The plan revisits every topic on at least two later days. |
 | **Interleaving** | From the midpoint on, "Mixed" sets combine topics so you have to choose the method. |
 | **Self-explanation** | Concept questions make you write an answer before showing anything. Right facts without the *because* get half credit. |
-| **Error log** | Every miss, reveal and assisted solve is logged and tagged (concept, setup, algebra, units, misread, …). It stays open until a clean retest clears it. |
+| **Error log** | Every miss, reveal and assisted solve is logged and tagged (concept, setup, algebra, units, misread, …). A miss clears only after two unassisted solves of fresh problems, on two later days. |
 
 **Banned as primary study:** rereading slides, highlighting, reading summaries.
 
@@ -34,7 +35,7 @@ When you drop in your materials, Claude:
 2. Builds a **topic map** with estimated exam weights from slide time, homework, the study guide and past exams. The weights are labeled as inferences.
 3. Recomputes posted solutions and flags the ones that look wrong.
 4. Transcribes the formula sheet and lists **what's not on it** that you have to memorize.
-5. Lays out a day-by-day plan: high-weight topics first, nothing new on the last day, about 6–7 focused hours a day at most. If coverage doesn't fit, it says what to cut.
+5. Lays out a day-by-day plan: high-weight topics first, a short timed set at the midpoint, the full practice exam two days out, the last day for repairing what it exposed, about 6–7 focused hours a day at most. If coverage doesn't fit, it says what to cut.
 
 ## Problem-writing rules
 
@@ -61,4 +62,9 @@ When you drop in your materials, Claude:
 
 - Breaks every 60–90 minutes.
 - Protect sleep the last two nights. No all-nighters.
+- Night before: rate your confidence per topic and predict your score.
 - Exam morning: error-log items only, no new material.
+
+## After the exam
+
+The **Exam day** tab asks three questions, one at a time: what showed up that you didn't practice, where you got stuck, and what you studied that never appeared. When the grade comes back it compares points lost with your ratings, and gives at most three changes. The next plan reads them.

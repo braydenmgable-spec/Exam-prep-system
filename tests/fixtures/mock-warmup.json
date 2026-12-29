@@ -1,0 +1,28 @@
+{
+  "title": "Warm-up",
+  "problems": [
+    {
+      "id": "p1",
+      "kind": "solo",
+      "topic": "t1",
+      "title": "Fresh retest",
+      "prompt": [
+        "What is 6 × 7?"
+      ],
+      "retests": [
+        "M1",
+        "M9"
+      ],
+      "answers": [
+        {
+          "key": "x",
+          "label": "x",
+          "value": 42
+        }
+      ],
+      "solution": [
+        "42"
+      ]
+    }
+  ]
+}
