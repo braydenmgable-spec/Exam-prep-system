@@ -33,6 +33,16 @@ Sets are plain JSON. Claude writes them, but you can also write one by hand and 
 | `retests[]` | warm-ups | Keys (`setId__problemId`) of the misses a clean solve counts toward clearing |
 | `solution[]` | all | Shown after a correct answer or a reveal |
 
+## Writing text and math
+
+Write one idea per step: a short sentence, then `\n`, then the equation on its own line.
+
+```json
+"solution": ["Divide load by area.\nσ = P/A = 50×10³ N / 314 mm² = 159 MPa", "Check: well under the yield of steel."]
+```
+
+Plain text is typeset for you: `/` stacks into a fraction, `^` and `_` make scripts (`σ_max`, `e^(−t/3)`), `√(…)` makes a root, `____` makes a blank. Put parentheses around longer tops and bottoms: `(P·L)/(A·E)`. Anything with two readings, like `1/2mv`, is left as typed. In a prompt, start entries with `Given:` and `Find:`.
+
 ## Figures
 
 Four kinds. Claude picks whichever matches how the course draws that topic, and a review pass renders each one to an image and fixes anything clipped, wrong or too thin before you see the set.

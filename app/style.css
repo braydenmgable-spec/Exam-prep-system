@@ -118,7 +118,6 @@ table select { padding: 4px 6px; font-size: .85rem; }
 .chip.concept, .chip.pick { background: var(--ok-tint); color: var(--ok); }
 .chip.diagram { background: var(--warm-tint); color: var(--warm); }
 .pts { margin-left: auto; font: 500 .8rem var(--mono); color: var(--muted); }
-.prompt { display: grid; gap: 6px; max-width: 70ch; }
 .tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .tbtn { border: 1px solid var(--line); background: var(--card); border-radius: 6px; padding: 6px 10px; font-size: .85rem; cursor: pointer; min-height: 36px; display: inline-flex; gap: 6px; align-items: center; }
 .tbtn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-tint); color: var(--accent); }
@@ -215,8 +214,6 @@ input.short { width: 90px; }
 .guess { display: grid; gap: 2px; padding: 10px 14px; background: var(--accent-tint); border-radius: 8px; }
 .steps { display: grid; gap: 12px; }
 .steps ol { list-style: none; margin: 0; padding: 0; counter-reset: s; }
-.steps li { counter-increment: s; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 12px; padding: 11px 0; border-top: 1px solid var(--line); font-size: 1.04rem; line-height: 1.5; overflow-wrap: anywhere; }
-.steps li:first-child { border-top: 0; padding-top: 2px; }
 .steps li::before { content: counter(s); width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-tint); color: var(--accent); font: 600 .82rem/1 var(--body); }
 .sanity { display: flex; flex-wrap: wrap; gap: 2px 10px; background: var(--bg); border-radius: 8px; padding: 10px 14px; font-size: .94rem; }
 sup, sub { font-size: .74em; line-height: 0; }
@@ -231,8 +228,6 @@ sup, sub { font-size: .74em; line-height: 0; }
 .panel.miss { background: var(--bad-tint); border-color: transparent; gap: 8px; }
 .panel.miss h3 { color: var(--bad); }
 .panel.miss .link { color: inherit; padding-left: 8px; }
-.model { font-size: 1.06rem; line-height: 1.55; }
-.why { color: var(--muted); }
 .pfoot { display: grid; gap: 10px; border-top: 1px solid var(--line); padding-top: 14px; }
 .seg { display: flex; flex-wrap: wrap; gap: 8px; }
 .seg button { flex: 1 1 auto; border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 10px 14px; min-height: 44px; cursor: pointer; }
@@ -240,3 +235,29 @@ sup, sub { font-size: .74em; line-height: 0; }
 .help { border: 1px solid var(--line); }
 .help:not([open]) { display: block; padding: 10px 14px; }
 article.card { scroll-margin-top: 72px; }
+
+/* reading: air between steps, short lines, equations on their own line */
+.steps li { counter-increment: s; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 16px; padding: 0 0 30px; }
+.steps li:last-child { padding-bottom: 6px; }
+.body { display: grid; gap: 12px; padding-top: 1px; min-width: 0; }
+.say { font-size: 1.05rem; line-height: 1.55; max-width: 58ch; overflow-wrap: anywhere; }
+.eq { display: grid; grid-template-columns: max-content max-content max-content; gap: 14px 10px; align-items: center; justify-content: start; font-size: 1.3rem; padding: 4px 0 2px; overflow-x: auto; max-width: 100%; }
+.eq .l { text-align: right; } .eq .whole { grid-column: 1 / -1; }
+.eq .rel { color: var(--muted); }
+math { font-size: 1em; } mfrac { padding-inline: .1em; }
+.mblank { background: var(--accent-tint); border-bottom: 2px solid var(--accent); border-radius: 4px 4px 0 0; }
+.panel { gap: 20px; padding: 22px 24px; }
+.result.ok .phead { margin: -22px -24px 0; padding: 12px 24px; }
+.finals { padding-bottom: 20px; }
+.prompt { display: grid; gap: 16px; max-width: 64ch; }
+.para { display: grid; gap: 14px; }
+.prompt .say, .find { font-size: 1.08rem; line-height: 1.6; }
+.given { display: grid; gap: 8px; }
+.given ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.given li { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; }
+.find { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.model, .why, .fb { display: grid; gap: 12px; }
+.model p { font-size: 1.08rem; line-height: 1.6; max-width: 60ch; }
+.why { color: var(--muted); } .why > div { display: grid; gap: 12px; }
+article.card { gap: 22px; }
+@media (max-width: 600px) { .panel { padding: 18px 16px; } .result.ok .phead { margin: -18px -16px 0; padding: 10px 16px; } .eq { font-size: 1.15rem; } .steps li { gap: 12px; } }

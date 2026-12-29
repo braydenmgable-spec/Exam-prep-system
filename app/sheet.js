@@ -45,12 +45,23 @@
     const ls = lines.map(x => String(x).trim()).filter(Boolean), end = /^(sanity( check)?|check)\s*:\s*/i;
     const last = ls.length > 1 && end.test(ls[ls.length - 1]) ? ls.pop() : null;
     return h("div", { class: `steps ${cls}` },
-      h("ol", {}, ...ls.map(x => h("li", {}, h("span", {}, rich(x.replace(/^(step\s*)?\d+[.):]\s+/i, "")))))),
+      h("ol", {}, ...ls.map(x => h("li", {}, h("div", { class: "body" }, MathText.lines(x.replace(/^(step\s*)?\d+[.):]\s+/i, ""), rich))))),
       last ? h("p", { class: "sanity" }, h("b", {}, "Sanity check"), h("span", {}, rich(last.replace(end, "").replace(/\s*✓\s*$/, "").replace(/^[a-z](?=[a-z]+\s)/, c => c.toUpperCase())))) : null);
   }
   // 4.1589 → 4.16; whole numbers stay as they are
   const tidy = v => (typeof v !== "number" || Number.isInteger(v) ? String(v) : String(+v.toPrecision(Math.abs(v) >= 1000 ? 5 : Math.abs(v) >= 100 ? 4 : 3))).replace("-", "−");
   const finals = p => (p.answers?.length ? h("div", { class: "finals" }, ...p.answers.map(a => h("div", {}, h("span", { class: "lab" }, rich(a.label)), h("span", { class: "val" }, tidy(a.value), a.unit ? h("small", {}, a.unit) : null)))) : null);
+  // A paragraph of explanation → one sentence per line
+  const sentences = t => String(t || "").split(/(?<=[.!?;])\s+(?=[A-Z])/).map(x => h("p", {}, rich(x)));
+  // Problem text: "Given:" becomes a short list, "Find:" stands out, equations get their own line
+  function promptBlock(paras) {
+    return paras.flatMap(t => String(t).split(/\n+/)).filter(t => t.trim()).map(t => {
+      const m = /^\s*(given|find)\s*:\s*(.+)$/i.exec(t);
+      if (!m) return h("div", { class: "para" }, MathText.lines(t, rich));
+      const items = /^given$/i.test(m[1]) ? m[2].split(/;\s*|,\s+(?=[^,]*[=≈])/).map(x => x.replace(/\.$/, "").trim()).filter(Boolean) : null;
+      return h("div", { class: items ? "given" : "find" }, h("b", {}, items ? "Given" : "Find"), items ? h("ul", {}, ...items.map(x => h("li", {}, rich(x)))) : h("span", {}, rich(m[2])));
+    });
+  }
   const KIND_LABEL = { worked: "Worked", faded: "Faded", solo: "Solo", concept: "Concept", pick: "Pick", diagram: "Diagram" };
   const ERR_TYPES = ["concept", "setup", "algebra", "units", "misread", "recall", "application", "incomplete"];
   const parseNum = s => {
@@ -292,7 +303,7 @@
       const w = this.w(set.id, p.id);
       const kids = [];
       kids.push(h("div", { class: "head" }, h("span", { class: `chip ${p.kind}` }, KIND_LABEL[p.kind] || p.kind), h("h2", {}, `${i + 1}. ${p.title}`), p.points ? h("span", { class: "pts" }, `${p.points} pts`) : null));
-      kids.push(h("div", { class: "prompt" }, ...p.prompt.map(t => h("p", {}, rich(t)))));
+      kids.push(h("div", { class: "prompt" }, ...promptBlock(p.prompt)));
 
       if (p.retests?.length) kids.push(h("p", { class: "hint" }, "Cold retest. A clean solve here, with no help, counts toward clearing an old miss."));
       if (p.probe) kids.push(this.confUI(w));
@@ -445,8 +456,8 @@
       const reveal = () => {
         result.replaceChildren(h("div", { class: "panel" },
           h("div", { class: "phead" }, h("h3", {}, "Full-credit answer")),
-          p.model ? h("p", { class: "model" }, rich(p.model)) : null,
-          p.solution?.length ? h("div", { class: "why" }, ...p.solution.map(x => h("p", {}, rich(x)))) : null,
+          p.model ? h("div", { class: "model" }, ...sentences(p.model)) : null,
+          p.solution?.length ? h("div", { class: "why" }, ...p.solution.map(x => h("div", {}, MathText.lines(x, rich)))) : null,
           h("div", { class: "pfoot" }, typeof w.selfScore === "number" ? h("p", { class: "hint" }, `You gave yourself ${w.selfScore === 1 ? "full" : w.selfScore === 0.5 ? "half" : "no"} credit.`) :
             [h("b", {}, "How did yours compare?"), h("div", { class: "seg" },
               ...[["Full: right, with the because", 1], ["Half: right facts, no because", 0.5], ["Missed it", 0]].map(([l, v]) =>
@@ -517,7 +528,7 @@
     }
 
     feedbackBox(w) {
-      return h("div", { class: "fb" }, h("span", { class: "eyebrow" }, `Claude's grade${typeof w.score === "number" ? ` · ${Math.round(w.score * 100)}%` : ""}${w.errType && w.errType !== "none" ? ` · ${w.errType}` : ""}`), h("p", {}, w.feedback));
+      return h("div", { class: "fb" }, h("span", { class: "eyebrow" }, `Claude's grade${typeof w.score === "number" ? ` · ${Math.round(w.score * 100)}%` : ""}${w.errType && w.errType !== "none" ? ` · ${w.errType}` : ""}`), ...sentences(w.feedback));
     }
 
     helpUI(set, p, w) {

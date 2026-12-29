@@ -57,6 +57,14 @@ D) RAW SVG: {"svg":"<svg viewBox='0 0 W H' ...>...</svg>","alt":"..."}. Only for
 Always: unknowns labeled "= ?" in red; labels inside the canvas and ≥14 px apart; plain Unicode math (σ, τ, ², √, −, °), no combining characters.
 For a "diagram" problem, give targets [{key,label,x,y,r}] in the figure's own coordinates: percent for A, pixels for C, and for B convert data to pixels (plot area x from 64 to W−24, y from 30 at the top to H−48 at the bottom; default W=560, H=320).`;
 
+  const WRITING = `WRITING. The student reads this tired. Make it scannable, never a block of text.
+- Steps and solutions: one idea per step. At most 12 words saying what you're doing, then a line break (\\n), then the equation alone on its own line. Example step: "Find the stress from load and area.\\nσ = P/A = 50×10³ N / 314 mm² = 159 MPa".
+- Never bury an equation in a sentence, and never put two ideas in one step. No filler ("now we can see that").
+- The page typesets plain math: / becomes a stacked fraction, so put parentheses around any numerator or denominator with more than one term: (P·L)/(A·E). Use ^ and _ for scripts (x^2, σ_max, e^(−t/3)), √(…) for roots, · for multiplication, ____ for blanks. No LaTeX, no backslashes, no markdown.
+- Last step starts with "Check:" and is one short sentence.
+- Prompts: one or two short sentences of setup, then "Given: a = …; b = …" as its own entry, then "Find: …" as its own entry.
+- Concept answers: two or three short sentences.`;
+
   // ---------- tool schemas ----------
   const problemSchema = {
     type: "object",
@@ -413,6 +421,8 @@ ${topicText || "(all topics)"}
 ${MODES[mode] || MODES.learn}
 ${misses.length ? `Misses to retest:\n${misses.map((e, i) => `M${i + 1} [topic ${e.p.topic || "?"}${e.w.errType ? `, ${e.w.errType} error` : ""}${e.confident ? ", was confident" : ""}] ${e.p.title}: ${e.p.prompt.join(" ").slice(0, 500)}${e.w.feedback ? ` | grader said: ${e.w.feedback.slice(0, 250)}` : ""}`).join("\n")}` : ""}
 ${extra ? `Student's request: ${extra}` : ""}
+
+${WRITING}
 
 ${FIGURES}
 

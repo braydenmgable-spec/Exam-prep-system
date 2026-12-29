@@ -58,6 +58,7 @@ No framework, no build step, no backend. Plain HTML, CSS and JavaScript, deploya
 | `app/ingest.js` | Unzips in the browser, classifies files, extracts text from .pptx/.docx, estimates token cost |
 | `app/claude.js` | Talks to Claude through the page's built-in access or the Messages API; the method as instructions; every structured result is schema-checked JSON |
 | `app/sheet.js` | The practice sheet: pads, answer checking, six problem types, timer, error log |
+| `app/math.js` | Typesets plain-text math (stacked fractions, roots, scripts) and puts equations on their own line |
 | `app/progress.js` | The progress rules: cold passes, provisional topics, what's due today |
 | `app/figures.js` | The diagram engine: course-figure crops (pdf.js), plots, drawings with a parts library, sanitized SVG, PNG export for the review pass |
 | `app/db.js` | IndexedDB storage and one-file backups |
@@ -81,6 +82,7 @@ It needs a local server, not a double-clicked file, because browsers restrict In
 ```bash
 pip install playwright && python3 -m playwright install chromium
 python3 -m http.server 8765 &
+python3 tests/math.py           # typeset math keeps its meaning
 node tests/progress.test.js     # progress rules, no browser
 python3 tests/e2e.py            # standalone mode, API mocked
 python3 tests/e2e.py --claude   # in-Claude mode, page access mocked
