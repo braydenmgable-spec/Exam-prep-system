@@ -18,6 +18,39 @@
     for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) n.append(c.nodeType ? c : String(c));
     return n;
   }
+  // Plain-text math → real superscripts, subscripts and fill-in blanks. Builds nodes, never HTML.
+  function rich(str) {
+    const src = String(str ?? ""), out = [];
+    let buf = "", i = 0;
+    const flush = () => { if (buf) out.push(buf); buf = ""; };
+    // the group after ^ or _: (…) or {…} with its brackets dropped, or a short run like 2, −1, max
+    const group = at => {
+      const open = src[at], close = open === "(" ? ")" : open === "{" ? "}" : null;
+      if (close) { let d = 0; for (let k = at; k < src.length; k++) { if (src[k] === open) d++; else if (src[k] === close && !--d) return [src.slice(at + 1, k), k + 1]; } return null; }
+      const m = /^[−+-]?[\p{L}\p{N}]+/u.exec(src.slice(at));
+      return m && m[0].length <= 8 ? [m[0], at + m[0].length] : null;
+    };
+    while (i < src.length) {
+      const blank = /^_{2,}/.exec(src.slice(i));
+      if (blank) { flush(); out.push(h("span", { class: "blank", "aria-label": "blank" })); i += blank[0].length; continue; }
+      const ch = src[i], g = (ch === "^" || ch === "_") && /[\p{L}\p{N})\]′]$/u.test(src.slice(0, i)) ? group(i + 1) : null;
+      if (g && g[0]) { flush(); out.push(h(ch === "^" ? "sup" : "sub", {}, rich(g[0]))); i = g[1]; continue; }
+      buf += ch; i++;
+    }
+    flush();
+    return out;
+  }
+  // Numbered steps, with a closing "Check:" or "Sanity:" line set apart
+  function stepList(lines, cls = "") {
+    const ls = lines.map(x => String(x).trim()).filter(Boolean), end = /^(sanity( check)?|check)\s*:\s*/i;
+    const last = ls.length > 1 && end.test(ls[ls.length - 1]) ? ls.pop() : null;
+    return h("div", { class: `steps ${cls}` },
+      h("ol", {}, ...ls.map(x => h("li", {}, h("span", {}, rich(x.replace(/^(step\s*)?\d+[.):]\s+/i, "")))))),
+      last ? h("p", { class: "sanity" }, h("b", {}, "Sanity check"), h("span", {}, rich(last.replace(end, "").replace(/\s*✓\s*$/, "").replace(/^[a-z](?=[a-z]+\s)/, c => c.toUpperCase())))) : null);
+  }
+  // 4.1589 → 4.16; whole numbers stay as they are
+  const tidy = v => (typeof v !== "number" || Number.isInteger(v) ? String(v) : String(+v.toPrecision(Math.abs(v) >= 1000 ? 5 : Math.abs(v) >= 100 ? 4 : 3))).replace("-", "−");
+  const finals = p => (p.answers?.length ? h("div", { class: "finals" }, ...p.answers.map(a => h("div", {}, h("span", { class: "lab" }, rich(a.label)), h("span", { class: "val" }, tidy(a.value), a.unit ? h("small", {}, a.unit) : null)))) : null);
   const KIND_LABEL = { worked: "Worked", faded: "Faded", solo: "Solo", concept: "Concept", pick: "Pick", diagram: "Diagram" };
   const ERR_TYPES = ["concept", "setup", "algebra", "units", "misread", "recall", "application", "incomplete"];
   const parseNum = s => {
@@ -259,7 +292,7 @@
       const w = this.w(set.id, p.id);
       const kids = [];
       kids.push(h("div", { class: "head" }, h("span", { class: `chip ${p.kind}` }, KIND_LABEL[p.kind] || p.kind), h("h2", {}, `${i + 1}. ${p.title}`), p.points ? h("span", { class: "pts" }, `${p.points} pts`) : null));
-      kids.push(h("div", { class: "prompt" }, ...p.prompt.map(t => h("p", {}, t))));
+      kids.push(h("div", { class: "prompt" }, ...p.prompt.map(t => h("p", {}, rich(t)))));
 
       if (p.retests?.length) kids.push(h("p", { class: "hint" }, "Cold retest. A clean solve here, with no help, counts toward clearing an old miss."));
       if (p.probe) kids.push(this.confUI(w));
@@ -277,13 +310,8 @@
       }
 
       // worked examples stay hidden until he commits to a first step
-      const locked = p.kind === "worked" && !w.prediction;
-      if (p.kind === "worked") kids.push(this.predictUI(p, w));
-      if (p.steps?.length && !locked) {
-        const ol = h("ol", { class: "steps" }, ...p.steps.map(s => h("li", {}, s)));
-        kids.push(ol);
-        if (p.kind === "worked") kids.push(h("div", { class: "row" }, h("button", { class: "ghost sm", onclick: e => { ol.hidden = !ol.hidden; e.target.textContent = ol.hidden ? "Show the steps" : "Cover the steps and redo it on the pad"; } }, "Cover the steps and redo it on the pad")));
-      }
+      if (p.kind === "worked") kids.push(this.exampleUI(p, w));
+      else if (p.steps?.length) kids.push(h("div", { class: "panel" }, h("div", { class: "phead" }, h("h3", {}, "Fill in the blanks")), stepList(p.steps)));
 
       if (p.pad !== false && p.kind !== "pick") {
         const pad = new Pad(w.pad, () => this.save(w));
@@ -299,7 +327,6 @@
 
       // restore: solution already earned or revealed
       if (w.attempts.some(a => a.correct || a.revealed) && p.kind !== "concept") this.showSolution(result, p, w.attempts.some(a => a.correct) ? "ok" : "bad");
-      if (p.kind === "worked" && !locked && p.solution?.length && !p.steps?.length) this.showSolution(result, p, "ok");
 
       if (w.feedback) kids.push(this.feedbackBox(w));
       if (p.kind !== "worked") {
@@ -326,20 +353,27 @@
       return true;
     }
 
-    predictUI(p, w) {
+    exampleUI(p, w) {
+      const lines = p.steps?.length ? p.steps : p.solution || [];
       if (!w.prediction) {
-        const ta = h("textarea", { placeholder: "What's your first step, or which method would you use? A guess counts.", "aria-label": "Your prediction" });
-        const err = h("span", { class: "err" });
-        return h("div", { class: "predict stack" }, h("b", {}, "Predict first"), ta, h("div", { class: "row" }, h("button", { class: "go", onclick: () => {
-          if (ta.value.trim().length < 5) { err.textContent = "Write a guess first, even a rough one."; return; }
-          w.prediction = ta.value.trim(); this.saveNow(w).then(() => this.redrawAt(p));
-        } }, "Lock it in and show the example"), err));
+        const ta = h("textarea", { placeholder: "A guess counts.", "aria-label": "Your prediction", rows: 2 });
+        const err = h("p", { class: "err" });
+        return h("div", { class: "panel locked" }, h("div", { class: "phead" }, h("h3", {}, "Worked example"), h("span", { class: "hint" }, `${lines.length} step${lines.length === 1 ? "" : "s"}, hidden`)),
+          h("label", { class: "ask" }, "What would you do first?", ta), err,
+          h("div", { class: "row" }, h("button", { class: "go", onclick: () => {
+            if (ta.value.trim().length < 5) { err.textContent = "Write a guess first, even a rough one."; return; }
+            w.prediction = ta.value.trim(); this.saveNow(w).then(() => this.redrawAt(p));
+          } }, "Show the example")));
       }
-      const said = { right: "You marked your prediction as the right idea.", "unsure-wrong": "Off, and you weren't sure. Worked example first, then the faded one.", "confident-wrong": "Off, and you were confident. It's in your error log as a confident miss." };
-      return h("div", { class: "predict stack" }, h("p", {}, h("b", {}, "You predicted: "), w.prediction),
-        w.predicted ? h("p", { class: "hint" }, said[w.predicted]) : h("div", { class: "row" }, h("span", { class: "hint" }, "Compare it to the example:"),
-          ...[["Right idea", "right"], ["Off, wasn't sure", "unsure-wrong"], ["Off, but I was confident", "confident-wrong"]].map(([l, v]) =>
-            h("button", { class: "ghost sm", onclick: () => { w.predicted = v; w.predictedAt = Date.now(); this.saveNow(w).then(() => this.redrawAt(p)); } }, l))));
+      const steps = stepList(lines);
+      const said = { right: "You had the right idea.", "unsure-wrong": "You were off, and you knew you weren't sure.", "confident-wrong": "You were off but confident. It's in your error log as a confident miss." };
+      return h("div", { class: "panel" },
+        h("div", { class: "phead" }, h("h3", {}, "Worked example"), h("button", { class: "link", type: "button", onclick: e => { steps.hidden = !steps.hidden; e.target.textContent = steps.hidden ? "Show the steps" : "Hide and redo it yourself"; } }, "Hide and redo it yourself")),
+        h("p", { class: "guess" }, h("span", { class: "lab" }, "Your guess"), w.prediction),
+        steps,
+        h("div", { class: "pfoot" }, w.predicted ? h("p", { class: "hint" }, said[w.predicted])
+          : [h("b", {}, "How close was your guess?"), h("div", { class: "seg" }, ...[["Right idea", "right"], ["Off, wasn't sure", "unsure-wrong"], ["Off, but I was confident", "confident-wrong"]].map(([l, v]) =>
+            h("button", { type: "button", onclick: () => { w.predicted = v; w.predictedAt = Date.now(); this.saveNow(w).then(() => this.redrawAt(p)); } }, l)))]));
     }
     redrawAt(p) { return this.render().then(() => document.getElementById(`p-${p.id}`)?.scrollIntoView({ block: "start" })); }
 
@@ -375,11 +409,10 @@
         if (blank) { result.replaceChildren(h("p", { class: "err" }, "Fill every box first. Leave nothing blank on an exam either.")); return; }
         this.record(set, p, w, { answers, correct: ok });
         if (ok) this.showSolution(result, p, "ok", w);
-        else result.replaceChildren(h("div", { class: "result bad" },
-          h("b", {}, "Not yet."), h("p", {}, "Find the line on your pad where it went wrong before you touch the numbers."),
+        else result.replaceChildren(h("div", { class: "panel miss" }, h("h3", {}, "Not yet."), h("p", {}, "Find the line on your pad where it went wrong before you touch the numbers."),
           h("div", { class: "row" },
-            h("button", { class: "ghost", onclick: () => { Object.values(inputs).forEach(i => (i.className = "")); result.replaceChildren(); } }, "Try again"),
-            h("button", { class: "ghost", onclick: () => { this.record(set, p, w, { revealed: true, correct: false }); this.showSolution(result, p, "bad", w); this.refreshLogTab(); } }, p.probe ? "Show solution" : "Show solution (logs a miss)"))));
+            h("button", { class: "go", onclick: () => { Object.values(inputs).forEach(i => (i.className = "")); result.replaceChildren(); } }, "Try again"),
+            h("button", { class: "link", onclick: () => { this.record(set, p, w, { revealed: true, correct: false }); this.showSolution(result, p, "bad", w); this.refreshLogTab(); } }, p.probe ? "Show solution" : "Show solution (logs a miss)"))));
         this.refreshLogTab();
       };
       return h("div", { class: "answers" }, ...fields, h("button", { class: "go", onclick: submit }, "Check"));
@@ -388,7 +421,7 @@
     pickUI(set, p, w, result) {
       const name = `pick-${set.id}-${p.id}`;
       const last = w.attempts[w.attempts.length - 1];
-      const opts = (p.choices || []).map(c => h("label", { class: "choice" }, h("input", { type: "radio", name, value: c.key, checked: last?.choice === c.key }), h("span", {}, c.text)));
+      const opts = (p.choices || []).map(c => h("label", { class: "choice" }, h("input", { type: "radio", name, value: c.key, checked: last?.choice === c.key }), h("span", {}, rich(c.text))));
       const submit = () => {
         if (this.unrated(p, w, result)) return;
         const picked = opts.find(o => o.querySelector("input").checked);
@@ -398,8 +431,8 @@
         picked.classList.add(ok ? "ok" : "bad");
         this.record(set, p, w, { choice, correct: ok });
         if (ok) this.showSolution(result, p, "ok", w);
-        else result.replaceChildren(h("div", { class: "result bad" }, h("b", {}, "No."), h("p", {}, "Say why that option is wrong before you pick again."),
-          h("div", { class: "row" }, h("button", { class: "ghost", onclick: () => { this.record(set, p, w, { revealed: true, correct: false }); this.showSolution(result, p, "bad", w); } }, p.probe ? "Show solution" : "Show solution (logs a miss)"))));
+        else result.replaceChildren(h("div", { class: "panel miss" }, h("h3", {}, "Not that one."), h("p", {}, "Say why that option is wrong before you pick again."),
+          h("div", { class: "row" }, h("button", { class: "link", onclick: () => { this.record(set, p, w, { revealed: true, correct: false }); this.showSolution(result, p, "bad", w); } }, p.probe ? "Show solution" : "Show solution (logs a miss)"))));
         this.refreshLogTab();
       };
       return h("div", { class: "choices" }, ...opts, h("div", { class: "row" }, h("button", { class: "go", onclick: submit }, "Check")));
@@ -410,20 +443,21 @@
       const ta = h("textarea", { placeholder: "Answer in your own words, with the because, before you see anything.", "aria-label": "Your explanation" });
       ta.value = last?.text || "";
       const reveal = () => {
-        result.replaceChildren(h("div", { class: "result" },
-          p.model ? h("div", { class: "sol" }, h("h3", {}, "Full-credit answer"), h("p", {}, p.model)) : null,
-          p.solution?.length ? h("div", { class: "sol" }, ...p.solution.map(s => h("p", {}, s))) : null,
-          typeof w.selfScore === "number" ? h("p", { class: "hint" }, `You scored yourself ${w.selfScore === 1 ? "full" : w.selfScore === 0.5 ? "half" : "no"} credit.`) :
-          h("div", { class: "row" }, h("span", { class: "hint" }, "Grade yourself honestly:"),
-            ...[["Full: right, with the because", 1], ["Half: right facts, no because", 0.5], ["Missed it", 0]].map(([l, v]) =>
-              h("button", { class: "ghost sm", onclick: () => { w.selfScore = v; const a = w.attempts[w.attempts.length - 1]; if (a) a.correct = v === 1; if (v < 1) w.cleared = false; this.saveNow(w); reveal(); this.refreshLogTab(); } }, l)))));
+        result.replaceChildren(h("div", { class: "panel" },
+          h("div", { class: "phead" }, h("h3", {}, "Full-credit answer")),
+          p.model ? h("p", { class: "model" }, rich(p.model)) : null,
+          p.solution?.length ? h("div", { class: "why" }, ...p.solution.map(x => h("p", {}, rich(x)))) : null,
+          h("div", { class: "pfoot" }, typeof w.selfScore === "number" ? h("p", { class: "hint" }, `You gave yourself ${w.selfScore === 1 ? "full" : w.selfScore === 0.5 ? "half" : "no"} credit.`) :
+            [h("b", {}, "How did yours compare?"), h("div", { class: "seg" },
+              ...[["Full: right, with the because", 1], ["Half: right facts, no because", 0.5], ["Missed it", 0]].map(([l, v]) =>
+                h("button", { type: "button", onclick: () => { w.selfScore = v; const a = w.attempts[w.attempts.length - 1]; if (a) a.correct = v === 1; if (v < 1) w.cleared = false; this.saveNow(w); reveal(); this.refreshLogTab(); } }, l)))])));
       };
       if (last) reveal();
       return h("div", { class: "stack" }, ta, h("div", { class: "row" }, h("button", { class: "go", onclick: () => {
         if (this.unrated(p, w, result)) return;
         if (ta.value.trim().length < 15) { result.replaceChildren(h("p", { class: "err" }, "Write a real answer first: a sentence with a because.")); return; }
         this.record(set, p, w, { text: ta.value.trim(), correct: null }); reveal();
-      } }, "Submit, then show the answer")));
+      } }, "Submit and compare")));
     }
 
     diagramUI(set, p, w, svg) {
@@ -467,8 +501,8 @@
         draw(true);
         this.record(set, p, w, { placed: { ...placed }, correct: ok });
         if (ok) this.showSolution(result, p, "ok", w);
-        else result.replaceChildren(h("div", { class: "result bad" }, h("b", {}, "Some labels are off."), h("p", {}, "Red dots are wrong; dashed green circles show where they belong. Move them and check again."),
-          h("button", { class: "ghost", onclick: () => { this.record(set, p, w, { revealed: true, correct: false }); this.showSolution(result, p, "bad", w); } }, p.probe ? "Show solution" : "Show solution (logs a miss)")));
+        else result.replaceChildren(h("div", { class: "panel miss" }, h("h3", {}, "Some labels are off."), h("p", {}, "Red dots are wrong; dashed green circles show where they belong. Move them and check again."),
+          h("button", { class: "link", onclick: () => { this.record(set, p, w, { revealed: true, correct: false }); this.showSolution(result, p, "bad", w); } }, p.probe ? "Show solution" : "Show solution (logs a miss)")));
         this.refreshLogTab();
       };
       return { ui: h("div", { class: "labels" }, h("span", { class: "hint" }, "Tap a label, then tap where it goes:"), ...chips), check };
@@ -476,10 +510,10 @@
 
     showSolution(result, p, tone, w) {
       const assisted = w && w.help?.length && tone === "ok";
-      result.replaceChildren(h("div", { class: `result ${tone}` },
-        h("b", {}, tone === "ok" ? (assisted ? "Correct, with help. That counts as assisted until a fresh retest." : "Correct.") : "Solution"),
-        p.answers?.length ? h("p", { class: "mono" }, p.answers.map(a => `${a.label} = ${a.value}${a.unit ? " " + a.unit : ""}`).join("   ·   ")) : null,
-        p.solution?.length ? h("div", { class: "sol" }, ...p.solution.map(s => h("p", { class: "mono" }, s))) : null));
+      result.replaceChildren(h("div", { class: `panel result ${tone}` },
+        h("div", { class: "phead" }, h("h3", {}, tone === "ok" ? (assisted ? "Correct, with help" : "Correct") : "Solution"), assisted ? h("span", { class: "hint" }, "Counts as assisted until a fresh retest") : null),
+        finals(p),
+        p.solution?.length ? stepList(p.solution) : null));
     }
 
     feedbackBox(w) {
@@ -633,6 +667,7 @@
 
   window.Sheet = Sheet;
   window.resolveFile = resolveFile;
+  window.rich = rich;
   window.Pad = Pad;
   window.h = h;
 })();

@@ -106,6 +106,9 @@ def main():
         page.wait_for_selector("text=From course files to exam-ready.")
         shot(page, "01-library-empty")
 
+        # plain-text math renders, and nothing in it can become markup
+        html = page.evaluate("""() => { const d = document.createElement('div'); d.append(...rich('v_o = 5·10^−6·e^(−(t+1)/3) + ____ <img src=x>')); return d.innerHTML; }""")
+        assert html.startswith("v<sub>o</sub> = 5·10<sup>−6</sup>·e<sup>−(t+1)/3</sup> + <span") and "&lt;img" in html, html
         if CLAUDE:
             assert page.locator("text=API key").count() == 0, "no API key UI inside Claude"
         else:
@@ -149,10 +152,10 @@ def main():
 
         # worked example is hidden until a prediction is written
         assert page.locator("#p-p1 .steps").count() == 0
-        page.fill("#p-p1 textarea", "read it off the curve"); page.click("#p-p1 >> text=Lock it in")
+        page.fill("#p-p1 textarea", "read it off the curve"); page.click("#p-p1 >> text=Show the example")
         page.wait_for_selector("#p-p1 .steps")
         page.click("#p-p1 >> text=Off, but I was confident")
-        page.wait_for_selector("#p-p1 >> text=confident miss")
+        page.wait_for_selector("#p-p1 >> text=as a confident miss")
 
         # pad: draw a stroke on problem 2
         pad = page.locator("#p-p2 canvas")
@@ -186,7 +189,7 @@ def main():
 
         # concept
         page.fill("#p-p4 textarea", "Because the rate depends on how much is left, so it slows down.")
-        page.click("#p-p4 >> text=Submit, then show the answer")
+        page.click("#p-p4 >> text=Submit and compare")
         page.click("#p-p4 >> text=Half: right facts, no because")
 
         # pick
